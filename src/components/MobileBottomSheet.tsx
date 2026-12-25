@@ -451,7 +451,7 @@ export function MobileBottomSheet({
                 ref={fileInputRef}
                 type="file"
                 multiple
-                accept="video/*,image/*,audio/*"
+                accept="video/*,image/*"
                 className="hidden"
                 onChange={(e) => {
                   onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
@@ -582,7 +582,7 @@ export function MobileBottomSheet({
                 ref={audioInputRef}
                 type="file"
                 multiple
-                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
+                accept="audio/*"
                 className="hidden"
                 onChange={(e) => {
                   onImportFiles(e.target.files, true);

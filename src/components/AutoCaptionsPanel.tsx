@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Download,
   Film,
+  HardDrive,
   Languages,
   Loader2,
   Mic,
@@ -12,9 +14,17 @@ import {
   Square,
   Trash2,
   Upload,
+  WifiOff,
 } from 'lucide-react';
 import { formatShortTime } from '../engine/mediaUtils';
-import { LocalTranscribeProgress, transcribeAudioOnDevice } from '../engine/localTranscriber';
+import {
+  LocalTranscribeProgress,
+  OfflineModelTier,
+  enforceNonOverlappingSegments,
+  isOfflineSpeechModelCached,
+  preloadOfflineSpeechModel,
+  transcribeAudioOnDevice,
+} from '../engine/localTranscriber';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import {
   ExtractedVideoAudio,
@@ -54,16 +64,6 @@ const SPEECH_LANGS = [
   { code: 'fr-FR', labelAr: 'Français', labelEn: 'Français' },
 ];
 
-function isRunningInsideCapacitorApk(): boolean {
-  if (typeof window === 'undefined') return false;
-  const cap = (window as unknown as {
-    Capacitor?: { isNativePlatform?: () => boolean };
-  }).Capacitor;
-  if (cap?.isNativePlatform?.()) return true;
-  const proto = window.location.protocol;
-  return proto === 'capacitor:' || proto === 'file:';
-}
-
 function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): CaptionSegment[] {
   const cleaned = rawText.replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
@@ -81,13 +81,13 @@ function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): Capti
     for (let i = 0; i < words.length; i += maxWords) {
       const chunk = words.slice(i, i + maxWords).join(' ');
       const wordCount = Math.min(maxWords, words.length - i);
-      const duration = Number(Math.max(1.2, Math.min(3.8, wordCount * 0.52 + 0.55)).toFixed(2));
+      const duration = Number(Math.max(1.1, Math.min(3.6, wordCount * 0.5 + 0.55)).toFixed(2));
       segments.push(
         baseStart !== undefined
           ? { text: chunk, start: Number(cursor.toFixed(2)), duration }
           : { text: chunk, duration }
       );
-      cursor += duration + 0.06;
+      cursor += duration + 0.08;
     }
   }
   return segments;
@@ -128,11 +128,17 @@ export function AutoCaptionsPanel({
     transcribableClips.length > 0 ? 'video' : 'mic'
   );
   const [speechLang, setSpeechLang] = useState<string>('auto');
+  const [modelTier, setModelTier] = useState<OfflineModelTier>('pro');
+  const [offlineCached, setOfflineCached] = useState<{ pro: boolean; lite: boolean }>({
+    pro: false,
+    lite: false,
+  });
+  const [isPreloadingModel, setIsPreloadingModel] = useState(false);
+
   const [captionStyle, setCaptionStyle] = useState<CaptionStyleId>('reels');
   const [autoApply, setAutoApply] = useState<boolean>(true);
   const [includeMicAudio, setIncludeMicAudio] = useState<boolean>(true);
 
-  // Shared transcription state
   const [targetClipId, setTargetClipId] = useState<string>('');
   const [phase, setPhase] = useState<'idle' | 'extracting' | 'transcribing'>('idle');
   const [localProgress, setLocalProgress] = useState<LocalTranscribeProgress | null>(null);
@@ -142,7 +148,7 @@ export function AutoCaptionsPanel({
   const [statusMsg, setStatusMsg] = useState('');
   const directFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Real microphone recorder state (works in iframes, Android WebView, iOS Safari, Desktop Chrome/FF)
+  // Microphone recorder state
   const [isRecordingMic, setIsRecordingMic] = useState(false);
   const [micSeconds, setMicSeconds] = useState(0);
   const [micLevels, setMicLevels] = useState<number[]>(() => Array(12).fill(0.12));
@@ -159,6 +165,20 @@ export function AutoCaptionsPanel({
   const timerIntervalRef = useRef<number>(0);
   const recordStartTimeRef = useRef<number>(0);
   const recordTimelineAnchorRef = useRef<number>(0);
+
+  // Check which offline Whisper speech models are already cached on the phone
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      isOfflineSpeechModelCached('pro'),
+      isOfflineSpeechModelCached('lite'),
+    ]).then(([pro, lite]) => {
+      if (active) setOfflineCached({ pro, lite });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Keep default target video/audio clip synced
   useEffect(() => {
@@ -206,86 +226,64 @@ export function AutoCaptionsPanel({
     };
   }, []);
 
-  const runServerTranscription = async (
+  const handleDownloadOfflineEngine = async (tier: OfflineModelTier) => {
+    setErrorMsg('');
+    setStatusMsg('');
+    setIsPreloadingModel(true);
+    setLocalProgress({ stage: 'downloading', progress: 4 });
+    try {
+      const loaded = await preloadOfflineSpeechModel(tier, (prog) => setLocalProgress(prog));
+      setOfflineCached((prev) => ({ ...prev, [loaded]: true }));
+      setStatusMsg(t(lang, 'captionsOfflineDownloaded'));
+    } catch {
+      setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
+    } finally {
+      setIsPreloadingModel(false);
+      setLocalProgress(null);
+    }
+  };
+
+  // 100% On-Device Offline-First Transcription (works inside standalone Android APK with ZERO server!)
+  const runOfflineTranscription = async (
     extracted: ExtractedVideoAudio,
     timelineOffsetStart: number,
     voiceBlobToAttach?: Blob | null
   ) => {
+    if (!extracted.pcm16k || extracted.pcm16k.length === 0) {
+      throw new Error('NO_AUDIO_TRACK');
+    }
+
     setPhase('transcribing');
+    setLocalProgress({ stage: 'loading', progress: 4 });
+
+    const localRes = await transcribeAudioOnDevice(
+      extracted.pcm16k,
+      extracted.durationSec,
+      speechLang,
+      timelineOffsetStart,
+      modelTier,
+      (prog) => setLocalProgress(prog)
+    );
+
+    setOfflineCached((prev) => ({ ...prev, [modelTier]: true }));
     setLocalProgress(null);
 
     let finalSegments: CaptionSegment[] = [];
-    let usedServerJson = false;
-
-    // Step 1: Try cloud backend when running on a hosted web server (never inside standalone Android APK)
-    if (!isRunningInsideCapacitorApk()) {
-      try {
-        const resp = await fetch('/api/transcribe-video', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            audioBase64: extracted.audioBase64,
-            mimeType: extracted.mimeType,
-            language: speechLang,
-            durationSec: extracted.durationSec,
-          }),
-        });
-
-        const contentType = resp.headers.get('content-type') || '';
-        if (resp.ok && contentType.includes('application/json')) {
-          usedServerJson = true;
-          const data = (await resp.json()) as {
-            transcript?: string;
-            segments?: { start: number; end: number; text: string }[];
-          };
-          if (Array.isArray(data.segments) && data.segments.length > 0) {
-            finalSegments = data.segments
-              .filter((s) => s.text && s.text.trim())
-              .map((s) => ({
-                text: s.text.trim(),
-                start: Number((timelineOffsetStart + Math.max(0, s.start)).toFixed(2)),
-                duration: Number(Math.max(0.65, Math.min(5.5, s.end - s.start)).toFixed(2)),
-              }));
-          } else if (data.transcript && data.transcript.trim()) {
-            finalSegments = alignTranscriptToSpeechRegions(
-              data.transcript,
-              extracted.speechRegions,
-              extracted.durationSec,
-              timelineOffsetStart,
-              4
-            );
-          }
-        }
-      } catch {
-        usedServerJson = false;
-      }
-    }
-
-    // Step 2: On-Device Whisper AI (primary engine inside standalone Android APK, and automatic fallback on web!)
-    if (finalSegments.length === 0 && extracted.pcm16k && extracted.pcm16k.length > 0) {
-      const localRes = await transcribeAudioOnDevice(
-        extracted.pcm16k,
-        extracted.durationSec,
-        speechLang,
-        timelineOffsetStart,
-        (prog) => setLocalProgress(prog)
-      );
-      if (localRes.segments.length > 0) {
-        finalSegments = localRes.segments;
-      } else if (localRes.transcript && localRes.transcript.trim()) {
-        finalSegments = alignTranscriptToSpeechRegions(
+    if (localRes.segments.length > 0) {
+      finalSegments = enforceNonOverlappingSegments(localRes.segments, 0.55, 0.06);
+    } else if (localRes.transcript && localRes.transcript.trim()) {
+      finalSegments = enforceNonOverlappingSegments(
+        alignTranscriptToSpeechRegions(
           localRes.transcript,
           extracted.speechRegions,
           extracted.durationSec,
           timelineOffsetStart,
           4
-        );
-      }
-    } else if (!usedServerJson && finalSegments.length === 0) {
-      throw new Error('TRANSCRIBE_API_ERROR');
+        ),
+        0.55,
+        0.06
+      );
     }
-
-    setLocalProgress(null);
 
     if (finalSegments.length === 0) {
       setErrorMsg(t(lang, 'captionsNoSpeechFound'));
@@ -322,13 +320,15 @@ export function AutoCaptionsPanel({
         speed: clip.speed,
       });
 
-      await runServerTranscription(extracted, clip.start);
+      await runOfflineTranscription(extracted, clip.start);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'NO_AUDIO_TRACK') {
         setErrorMsg(t(lang, 'captionsNoAudioTrack'));
       } else if (code === 'SILENT_AUDIO') {
         setErrorMsg(t(lang, 'captionsSilentAudio'));
+      } else if (!offlineCached[modelTier]) {
+        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
       } else {
         setErrorMsg(t(lang, 'captionsTranscribeError'));
       }
@@ -347,13 +347,15 @@ export function AutoCaptionsPanel({
 
     try {
       const extracted = await extractAudioFromFile(file);
-      await runServerTranscription(extracted, 0);
+      await runOfflineTranscription(extracted, 0);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'NO_AUDIO_TRACK') {
         setErrorMsg(t(lang, 'captionsNoAudioTrack'));
       } else if (code === 'SILENT_AUDIO') {
         setErrorMsg(t(lang, 'captionsSilentAudio'));
+      } else if (!offlineCached[modelTier]) {
+        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
       } else {
         setErrorMsg(t(lang, 'captionsTranscribeError'));
       }
@@ -389,7 +391,6 @@ export function AutoCaptionsPanel({
       recordTimelineAnchorRef.current = Number(currentTime.toFixed(2));
       setMicSeconds(0);
 
-      // Live audio visualizer + parallel PCM capture backup (guarantees audio even if MediaRecorder fails)
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -404,7 +405,6 @@ export function AutoCaptionsPanel({
       source.connect(analyser);
       analyserRef.current = analyser;
 
-      // Capture raw mono PCM silently in parallel as a zero-failure backup
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
       const muteGain = audioCtx.createGain();
       muteGain.gain.value = 0;
@@ -416,7 +416,6 @@ export function AutoCaptionsPanel({
       processor.connect(muteGain);
       muteGain.connect(audioCtx.destination);
 
-      // Start MediaRecorder if supported
       if (typeof MediaRecorder !== 'undefined') {
         const mime = pickSupportedRecorderMime();
         const recorder = mime
@@ -433,7 +432,6 @@ export function AutoCaptionsPanel({
         mediaRecorderRef.current = null;
       }
 
-      // Live waveform meter animation
       const freqData = new Uint8Array(analyser.frequencyBinCount);
       const tickMeter = () => {
         if (!analyserRef.current) return;
@@ -468,7 +466,6 @@ export function AutoCaptionsPanel({
     const elapsedSec = Math.max(0.2, (performance.now() - recordStartTimeRef.current) / 1000);
     const anchorTime = recordTimelineAnchorRef.current;
 
-    // Wait for MediaRecorder to flush final audio chunk
     let recordedBlob: Blob | null = null;
     const recorder = mediaRecorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
@@ -487,7 +484,6 @@ export function AutoCaptionsPanel({
     }
     mediaRecorderRef.current = null;
 
-    // Copy raw PCM backup before closing AudioContext
     const pcmChunks = pcmChunksRef.current.slice();
     const pcmRate = pcmSampleRateRef.current;
     pcmChunksRef.current = [];
@@ -504,8 +500,6 @@ export function AutoCaptionsPanel({
 
     try {
       let extracted;
-
-      // Prefer clean raw PCM WAV payload if captured (instant, lossless, 100% browser-safe!)
       const totalPcmSamples = pcmChunks.reduce((sum, c) => sum + c.length, 0);
       if (totalPcmSamples >= Math.floor(pcmRate * 0.35)) {
         const merged = new Float32Array(totalPcmSamples);
@@ -514,7 +508,6 @@ export function AutoCaptionsPanel({
           merged.set(chunk, offset);
           offset += chunk.length;
         }
-        // Downsample to 16kHz cleanly for compact fast upload
         const ratio = pcmRate / 16000;
         const outLen = Math.max(1600, Math.floor(merged.length / ratio));
         const resampled = new Float32Array(outLen);
@@ -532,11 +525,13 @@ export function AutoCaptionsPanel({
         setPendingVoiceBlob(recordedBlob);
       }
 
-      await runServerTranscription(extracted, anchorTime, recordedBlob);
+      await runOfflineTranscription(extracted, anchorTime, recordedBlob);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'SILENT_AUDIO') {
         setErrorMsg(t(lang, 'captionsSilentAudio'));
+      } else if (!offlineCached[modelTier]) {
+        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
       } else {
         setErrorMsg(t(lang, 'captionsTranscribeError'));
       }
@@ -558,7 +553,15 @@ export function AutoCaptionsPanel({
     const validTimed = captionSegments.filter((s) => s.text.trim().length > 0);
     const finalSegments =
       validTimed.length > 0
-        ? validTimed
+        ? enforceNonOverlappingSegments(
+            validTimed.map((s) => ({
+              text: s.text,
+              start: s.start ?? currentTime,
+              duration: s.duration,
+            })),
+            0.55,
+            0.06
+          )
         : splitTranscriptIntoCaptions(manualText, Number(currentTime.toFixed(2)));
     if (finalSegments.length === 0) return;
 
@@ -574,7 +577,8 @@ export function AutoCaptionsPanel({
   const validTimedCount = captionSegments.filter((s) => s.text.trim().length > 0).length;
   const manualPreviewCount = splitTranscriptIntoCaptions(manualText).length;
   const totalReadyCount = validTimedCount > 0 ? validTimedCount : manualPreviewCount;
-  const isBusy = phase !== 'idle';
+  const isBusy = phase !== 'idle' || isPreloadingModel;
+  const isCurrentTierCached = offlineCached[modelTier];
 
   return (
     <div className="space-y-3">
@@ -586,6 +590,70 @@ export function AutoCaptionsPanel({
           </p>
         </div>
       )}
+
+      {/* Offline Speech Library Card (100% On-Device — Zero Server Needed!) */}
+      <div className="rounded-2xl bg-[#141720] border border-white/[0.08] p-2.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-neutral-200 flex items-center gap-1.5">
+            <HardDrive className="w-3.5 h-3.5 text-[#f24957]" />
+            <span>{t(lang, 'captionsOfflineLibTitle')}</span>
+          </span>
+          {isCurrentTierCached ? (
+            <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/12 border border-emerald-500/25 px-2 py-0.5 rounded-full flex items-center gap-1">
+              <WifiOff className="w-3 h-3" />
+              <span>{t(lang, 'captionsOfflineReady')}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy || isRecordingMic}
+              onClick={() => void handleDownloadOfflineEngine(modelTier)}
+              className="text-[10px] font-bold text-white bg-[#d92b3a] hover:bg-[#ec3a49] disabled:opacity-50 px-2.5 py-1 rounded-full flex items-center gap-1 cursor-pointer"
+            >
+              <Download className="w-3 h-3" />
+              <span>{t(lang, 'captionsDownloadOfflineBtn')}</span>
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={isBusy || isRecordingMic}
+            onClick={() => setModelTier('pro')}
+            className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
+              modelTier === 'pro'
+                ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
+                : 'bg-[#0e1015] border-white/10 text-neutral-400'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span>{t(lang, 'captionsModelPro')}</span>
+              {offlineCached.pro && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
+            </div>
+            <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
+              {t(lang, 'captionsModelProDesc')}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={isBusy || isRecordingMic}
+            onClick={() => setModelTier('lite')}
+            className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
+              modelTier === 'lite'
+                ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
+                : 'bg-[#0e1015] border-white/10 text-neutral-400'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <span>{t(lang, 'captionsModelLite')}</span>
+              {offlineCached.lite && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
+            </div>
+            <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
+              {t(lang, 'captionsModelLiteDesc')}
+            </span>
+          </button>
+        </div>
+      </div>
 
       {/* Mode Switch: From Video/Audio vs Record Your Voice */}
       <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.07]">
@@ -623,7 +691,7 @@ export function AutoCaptionsPanel({
         </button>
       </div>
 
-      {/* Language selector (Auto + Algerian Darija + Arabic + English + French) */}
+      {/* Language selector */}
       <div className="space-y-1.5">
         <label className="text-[11px] font-medium text-neutral-300 flex items-center gap-1.5">
           <Languages className="w-3.5 h-3.5 text-[#f24957]" />
@@ -648,7 +716,7 @@ export function AutoCaptionsPanel({
         </div>
       </div>
 
-      {/* Caption Visual Style Picker (visible BEFORE converting so auto-apply uses your chosen style!) */}
+      {/* Caption Visual Style Picker */}
       <div className="space-y-1.5">
         <span className="text-[11px] font-medium text-neutral-300 block">
           {t(lang, 'captionsStyleLabel')}
@@ -737,7 +805,6 @@ export function AutoCaptionsPanel({
             )}
           </div>
 
-          {/* Primary Action: Transcribe Selected Timeline Video / Audio */}
           {transcribableClips.length > 0 && (
             <button
               type="button"
@@ -754,17 +821,17 @@ export function AutoCaptionsPanel({
                 {phase === 'extracting'
                   ? t(lang, 'captionsExtractingAudio')
                   : phase === 'transcribing'
-                  ? t(lang, 'captionsTranscribing')
+                  ? t(lang, 'captionsLocalTranscribing')
                   : t(lang, 'captionsExtractBtn')}
               </span>
             </button>
           )}
 
-          {/* Secondary Action: Pick Video / Audio File Directly from Phone */}
+          {/* Direct Phone Gallery Picker (clean MIME accept so Android opens Gallery directly!) */}
           <input
             ref={directFileInputRef}
             type="file"
-            accept="video/*,audio/*,.mp4,.mov,.webm,.mp3,.wav,.m4a"
+            accept="video/*,audio/*"
             className="hidden"
             onChange={(e) => {
               const file = e.target.files?.[0] || null;
@@ -787,7 +854,6 @@ export function AutoCaptionsPanel({
         </div>
       ) : (
         <div className="space-y-2.5">
-          {/* Option to also attach the recorded voice clip onto the timeline */}
           {onAddRecordedAudio && (
             <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#151821] border border-white/[0.08] cursor-pointer select-none">
               <span className="text-[11px] font-medium text-neutral-300 leading-snug">
@@ -803,7 +869,6 @@ export function AutoCaptionsPanel({
             </label>
           )}
 
-          {/* Real Voice Recording -> AI Speech-to-Text Button */}
           <button
             type="button"
             disabled={isBusy}
@@ -832,7 +897,6 @@ export function AutoCaptionsPanel({
             </span>
           </button>
 
-          {/* Live Voice Level Meter & Timer while recording */}
           {isRecordingMic && (
             <div className="rounded-2xl bg-[#141720] border border-rose-500/35 px-3 py-2.5 space-y-2">
               <div className="flex items-center justify-between text-[11px]">
@@ -856,7 +920,6 @@ export function AutoCaptionsPanel({
             </div>
           )}
 
-          {/* Optional Manual / Editable Script Area */}
           <div className="relative">
             <textarea
               rows={compact ? 2 : 3}
@@ -887,7 +950,7 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* On-Device AI Download / Processing Progress Bar (for standalone Android APK & offline mode) */}
+      {/* Offline Download / Processing Progress Bar */}
       {isBusy && localProgress && (
         <div className="rounded-xl bg-[#151821] border border-[#f24957]/30 px-3 py-2.5 space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -915,7 +978,6 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Status & Error Alerts (placed prominently right below action buttons!) */}
       {errorMsg && (
         <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3 py-2">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -930,7 +992,6 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Prominent Add-to-Video Action Button (always visible without scrolling past long lists) */}
       {totalReadyCount > 0 && (
         <button
           type="button"
@@ -945,7 +1006,6 @@ export function AutoCaptionsPanel({
         </button>
       )}
 
-      {/* Editable Timed Captions List (works for BOTH Video & Voice Mic modes!) */}
       {captionSegments.length > 0 && (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">

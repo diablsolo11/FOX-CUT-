@@ -19,8 +19,19 @@ import {
 import { CaptionSegment, CaptionStyleId } from './components/AutoCaptionsPanel';
 import { audioEngine } from './engine/audioSynth';
 import { MediaCache } from './engine/canvasRenderer';
+import { enforceNonOverlappingSegments } from './engine/localTranscriber';
+import {
+  hydrateProjectMedia,
+  loadVaultMediaAssets,
+  pruneOrphanedVaultMedia,
+} from './engine/mediaStorage';
 import { createAudioAssetFromBlob, createMediaAssetFromFile, getProjectDuration } from './engine/mediaUtils';
-import { requestPhoneMediaPermissions } from './engine/nativeBridge';
+import {
+  exitNativeApp,
+  registerBackNavigationListener,
+  requestPhoneMediaPermissions,
+} from './engine/nativeBridge';
+import { t } from './i18n/translations';
 import {
   AspectRatio,
   EditorProject,
@@ -105,6 +116,8 @@ export default function App() {
   const [showExport, setShowExport] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const mobileCloseSheetRef = useRef<(() => boolean) | null>(null);
 
   const [isSmallViewport, setIsSmallViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
@@ -138,6 +151,39 @@ export default function App() {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
+  // On app launch: pre-request Android gallery/media permission cleanly and restore all persisted offline media blobs from IndexedDB
+  useEffect(() => {
+    let mounted = true;
+    void requestPhoneMediaPermissions();
+
+    void (async () => {
+      const vaultAssets = await loadVaultMediaAssets();
+      if (mounted && vaultAssets.length > 0) {
+        setUploadedAssets((prev) => {
+          const existing = new Set(prev.map((a) => a.mediaStorageId || a.id));
+          const fresh = vaultAssets.filter((a) => !existing.has(a.mediaStorageId || a.id));
+          return [...prev, ...fresh];
+        });
+      }
+
+      const rawSaved = loadSavedProjects();
+      if (rawSaved.length > 0) {
+        const hydratedList = await Promise.all(rawSaved.map((p) => hydrateProjectMedia(p)));
+        if (mounted) {
+          setSavedProjects(hydratedList);
+          setProject((curr) => {
+            const match = hydratedList.find((p) => p.id === curr.id);
+            return match ? normalizeProject(match) : curr;
+          });
+        }
+      }
+    })();
+
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   // Autosave active project to localStorage once the user opens/edits in studio
   useEffect(() => {
     if (appView !== 'editor' && project.clips.length === 0) return;
@@ -156,6 +202,11 @@ export default function App() {
       return next;
     });
   }, [project, appView]);
+
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const videoPlayPendingRef = useRef<WeakSet<HTMLVideoElement>>(new WeakSet());
+  const videoLastSeekMsRef = useRef<WeakMap<HTMLVideoElement, number>>(new WeakMap());
 
   // Preload images and videos referenced by starter assets and active project clips
   useEffect(() => {
@@ -185,9 +236,17 @@ export default function App() {
       video.src = src;
       video.preload = 'auto';
       video.playsInline = true;
+      video.setAttribute('playsinline', 'true');
+      video.setAttribute('webkit-playsinline', 'true');
+      video.disableRemotePlayback = true;
       video.crossOrigin = 'anonymous';
       video.onloadeddata = () => setMediaVersion((v) => v + 1);
-      video.onseeked = () => setMediaVersion((v) => v + 1);
+      video.onseeked = () => {
+        // Only trigger React redraw when paused/scrubbing (rAF loop already renders every frame during playback)
+        if (!isPlayingRef.current) {
+          setMediaVersion((v) => v + 1);
+        }
+      };
       cache.videos.set(src, video);
     });
   }, [project.clips]);
@@ -226,48 +285,84 @@ export default function App() {
     });
   }, [project]);
 
-  // Sync HTMLVideoElements to a specific timeline time
+  // Smooth zero-stutter HTMLVideoElement synchronization (prevents Android MediaCodec seek storms)
   const syncVideosToTime = useCallback(
     (time: number, playing: boolean) => {
       const cache = mediaCacheRef.current;
       const activeSrcs = new Set<string>();
+      const nowMs = performance.now();
+      const videoClips = project.clips.filter((c) => c.kind === 'video' && c.src);
 
-      project.clips
-        .filter((c) => c.kind === 'video' && c.src)
-        .forEach((clip) => {
-          const video = cache.videos.get(clip.src || '');
-          if (!video) return;
+      videoClips.forEach((clip) => {
+        const video = cache.videos.get(clip.src || '');
+        if (!video) return;
 
-          const isActive = time >= clip.start && time < clip.start + clip.duration;
-          if (isActive) {
-            activeSrcs.add(clip.src || '');
-            const localTime = (clip.trimStart || 0) + (time - clip.start) * clip.speed;
-            const bounded = Math.max(0, Math.min((video.duration || localTime) - 0.02, localTime));
-            const effectiveMuted = isMuted || clip.muted || Boolean(project.tracks[clip.track]?.muted);
-            const routed =
-              (playing || audioEngine.hasActiveAudioFx(clip.audioFx)) &&
-              audioEngine.syncVideoAudioFx(video, clip, effectiveMuted);
-            if (!routed) {
-              video.muted = effectiveMuted;
-              video.volume = Math.max(0, Math.min(1, clip.volume));
-            }
-            video.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
+        const isActive = time >= clip.start && time < clip.start + clip.duration;
+        if (isActive) {
+          activeSrcs.add(clip.src || '');
+          const localTime = (clip.trimStart || 0) + (time - clip.start) * clip.speed;
+          const maxDur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : localTime + 0.1;
+          const bounded = Math.max(0, Math.min(maxDur - 0.02, localTime));
+          const effectiveMuted = isMuted || clip.muted || Boolean(project.tracks[clip.track]?.muted);
+          const routed =
+            (playing || audioEngine.hasActiveAudioFx(clip.audioFx)) &&
+            audioEngine.syncVideoAudioFx(video, clip, effectiveMuted);
+          if (!routed) {
+            video.muted = effectiveMuted;
+            video.volume = Math.max(0, Math.min(1, clip.volume));
+          }
+          const targetRate = Math.max(0.25, Math.min(4, clip.speed));
+          if (Math.abs(video.playbackRate - targetRate) > 0.01) {
+            video.playbackRate = targetRate;
+          }
 
-            if (playing) {
-              if (video.paused) {
+          if (playing) {
+            const playPending = videoPlayPendingRef.current.has(video);
+            if (video.paused && !playPending) {
+              if (!video.seeking && Math.abs(video.currentTime - bounded) > 0.12) {
                 video.currentTime = bounded;
-                void video.play().catch(() => {});
-              } else if (Math.abs(video.currentTime - bounded) > 0.3) {
-                video.currentTime = bounded;
+                videoLastSeekMsRef.current.set(video, nowMs);
               }
-            } else {
-              if (!video.paused) video.pause();
-              if (Math.abs(video.currentTime - bounded) > 0.04) {
+              videoPlayPendingRef.current.add(video);
+              void video
+                .play()
+                .catch(() => {})
+                .finally(() => {
+                  videoPlayPendingRef.current.delete(video);
+                });
+            } else if (!video.paused && !video.seeking) {
+              // Gentle drift guard with 600ms cooldown so Android hardware decoder never flushes mid-playback
+              const lastSeek = videoLastSeekMsRef.current.get(video) || 0;
+              if (Math.abs(video.currentTime - bounded) > 0.55 && nowMs - lastSeek > 600) {
                 video.currentTime = bounded;
+                videoLastSeekMsRef.current.set(video, nowMs);
+              }
+            }
+          } else {
+            if (!video.paused) video.pause();
+            if (!video.seeking && Math.abs(video.currentTime - bounded) > 0.05) {
+              video.currentTime = bounded;
+            }
+          }
+        }
+      });
+
+      // Pre-cue upcoming video clip 0.45s before cut point (different src) so scene transitions have zero black flash
+      if (playing) {
+        videoClips.forEach((clip) => {
+          if (!clip.src || activeSrcs.has(clip.src)) return;
+          const timeUntilStart = clip.start - time;
+          if (timeUntilStart > 0 && timeUntilStart <= 0.45) {
+            const video = cache.videos.get(clip.src);
+            if (video && video.paused && !video.seeking && video.readyState >= 1) {
+              const targetStart = Math.max(0, clip.trimStart || 0);
+              if (Math.abs(video.currentTime - targetStart) > 0.1) {
+                video.currentTime = targetStart;
               }
             }
           }
         });
+      }
 
       cache.videos.forEach((video, src) => {
         if (!activeSrcs.has(src) && !video.paused) {
@@ -407,6 +502,7 @@ export default function App() {
         kind: asset.kind,
         name: displayName,
         assetId: asset.id,
+        mediaStorageId: asset.mediaStorageId || (asset.isBuiltIn ? undefined : asset.id),
         src: asset.src,
         thumbnail: asset.thumbnail,
         synthPresetId: asset.synthPresetId,
@@ -465,6 +561,7 @@ export default function App() {
         kind: asset.kind,
         name: displayName,
         assetId: asset.id,
+        mediaStorageId: asset.mediaStorageId || (asset.isBuiltIn ? undefined : asset.id),
         src: asset.src,
         thumbnail: asset.thumbnail,
         start: Number(currentTime.toFixed(2)),
@@ -700,60 +797,69 @@ export default function App() {
     [currentTime, lang, commitProject]
   );
 
-  // Add Arabic / English / French Speech-to-Text Auto Captions sequence (synced to video timestamps or playhead)
+  // Add Arabic / English / French Speech-to-Text Auto Captions (strictly non-overlapping, replaces prior auto-captions in same window)
   const handleAddCaptions = useCallback(
     (segments: CaptionSegment[], style: CaptionStyleId) => {
       if (segments.length === 0) return;
-      let cursor = Number(currentTime.toFixed(2));
-      const newClips: TimelineClip[] = segments.map((seg, idx) => {
-        const start = seg.start !== undefined ? Number(Math.max(0, seg.start).toFixed(2)) : cursor;
-        cursor = Number((start + seg.duration + 0.08).toFixed(2));
-        const textStyle =
-          style === 'reels'
-            ? {
-                fontFamily: 'Cairo' as const,
-                fontSize: 54,
-                fontWeight: 800 as const,
-                color: '#fef08a',
-                backgroundColor: '#0b0a0e',
-                backgroundOpacity: 0.82,
-                strokeColor: '#000000',
-                strokeWidth: 4,
-                align: 'center' as const,
-                animation: 'pop' as const,
-              }
-            : style === 'redfox'
-            ? {
-                fontFamily: 'Cairo' as const,
-                fontSize: 48,
-                fontWeight: 800 as const,
-                color: '#ffffff',
-                backgroundColor: '#d92b3a',
-                backgroundOpacity: 0.92,
-                strokeColor: '#000000',
-                strokeWidth: 0,
-                align: 'center' as const,
-                animation: 'slide-up' as const,
-              }
-            : {
-                fontFamily: 'Tajawal' as const,
-                fontSize: 42,
-                fontWeight: 700 as const,
-                color: '#ffffff',
-                backgroundColor: '#000000',
-                backgroundOpacity: 0.68,
-                strokeColor: '#000000',
-                strokeWidth: 0,
-                align: 'center' as const,
-                animation: 'fade' as const,
-              };
 
-        return createBaseClip({
-          id: `cap-${Date.now()}-${idx}`,
+      let cursor = Number(currentTime.toFixed(2));
+      const timedRaw = segments.map((seg) => {
+        const start = seg.start !== undefined ? Number(Math.max(0, seg.start).toFixed(2)) : cursor;
+        const duration = Number(Math.max(0.55, seg.duration).toFixed(2));
+        cursor = Number((start + duration + 0.08).toFixed(2));
+        return { text: seg.text, start, duration };
+      });
+      const cleanSegments = enforceNonOverlappingSegments(timedRaw, 0.55, 0.06);
+      if (cleanSegments.length === 0) return;
+
+      const textStyle =
+        style === 'reels'
+          ? {
+              fontFamily: 'Cairo' as const,
+              fontSize: 54,
+              fontWeight: 800 as const,
+              color: '#fef08a',
+              backgroundColor: '#0b0a0e',
+              backgroundOpacity: 0.82,
+              strokeColor: '#000000',
+              strokeWidth: 4,
+              align: 'center' as const,
+              animation: 'pop' as const,
+            }
+          : style === 'redfox'
+          ? {
+              fontFamily: 'Cairo' as const,
+              fontSize: 48,
+              fontWeight: 800 as const,
+              color: '#ffffff',
+              backgroundColor: '#d92b3a',
+              backgroundOpacity: 0.92,
+              strokeColor: '#000000',
+              strokeWidth: 0,
+              align: 'center' as const,
+              animation: 'slide-up' as const,
+            }
+          : {
+              fontFamily: 'Tajawal' as const,
+              fontSize: 42,
+              fontWeight: 700 as const,
+              color: '#ffffff',
+              backgroundColor: '#000000',
+              backgroundOpacity: 0.68,
+              strokeColor: '#000000',
+              strokeWidth: 0,
+              align: 'center' as const,
+              animation: 'fade' as const,
+            };
+
+      const stamp = Date.now();
+      const newClips: TimelineClip[] = cleanSegments.map((seg, idx) =>
+        createBaseClip({
+          id: `cap-${stamp}-${idx}`,
           track: 'overlay',
           kind: 'text',
           name: seg.text.slice(0, 22),
-          start,
+          start: seg.start,
           duration: seg.duration,
           mediaDuration: 30,
           x: 0.5,
@@ -762,17 +868,34 @@ export default function App() {
             ...textStyle,
             content: seg.text,
           },
+        })
+      );
+
+      const spanStart = cleanSegments[0].start - 0.15;
+      const lastSeg = cleanSegments[cleanSegments.length - 1];
+      const spanEnd = lastSeg.start + lastSeg.duration + 0.15;
+
+      commitProject((prev) => {
+        // Remove previous auto-captions inside the same time range so captions NEVER stack on top of each other
+        const keptClips = prev.clips.filter((c) => {
+          if (c.kind === 'text' && c.id.startsWith('cap-')) {
+            const cEnd = c.start + c.duration;
+            const overlapsSpan = c.start < spanEnd && cEnd > spanStart;
+            return !overlapsSpan;
+          }
+          return true;
         });
+
+        return {
+          ...prev,
+          tracks: {
+            ...prev.tracks,
+            overlay: { ...prev.tracks.overlay, hidden: false },
+          },
+          clips: [...keptClips, ...newClips],
+        };
       });
 
-      commitProject((prev) => ({
-        ...prev,
-        tracks: {
-          ...prev.tracks,
-          overlay: { ...prev.tracks.overlay, hidden: false },
-        },
-        clips: [...prev.clips, ...newClips],
-      }));
       if (newClips[0]) {
         setSelectedClipId(newClips[0].id);
         const visibleTime = Number(
@@ -1061,6 +1184,7 @@ export default function App() {
           kind: asset.kind,
           name: asset.name,
           assetId: asset.id,
+          mediaStorageId: asset.mediaStorageId || asset.id,
           src: asset.src,
           thumbnail: asset.thumbnail,
           waveform: asset.waveform,
@@ -1146,6 +1270,75 @@ export default function App() {
     totalDuration,
   ]);
 
+  // Hydrate persisted IndexedDB blobs whenever opening any saved project
+  const handleOpenSavedProject = useCallback(
+    async (p: EditorProject) => {
+      stopPlayback();
+      const hydrated = normalizeProject(await hydrateProjectMedia(p));
+      setProject(hydrated);
+      setSavedProjects((prev) => prev.map((item) => (item.id === hydrated.id ? hydrated : item)));
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      currentTimeRef.current = 0;
+      setCurrentTime(0);
+      setSelectedClipId(hydrated.clips[0]?.id || null);
+      setAppView('editor');
+    },
+    [stopPlayback]
+  );
+
+  const handleDeleteSavedProject = useCallback(
+    (id: string) => {
+      setSavedProjects((prev) => {
+        const next = prev.filter((p) => p.id !== id);
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        if (id === project.id) {
+          setProject(next[0] ? normalizeProject(next[0]) : createBlankProject(lang));
+        }
+        void pruneOrphanedVaultMedia(next);
+        return next;
+      });
+    },
+    [project.id, lang]
+  );
+
+  // Hierarchical Android hardware back button & browser back handler:
+  // Closes dialogs -> closes bottom sheets -> exits Editor back to Home -> asks Exit confirmation on Home!
+  useEffect(() => {
+    return registerBackNavigationListener(() => {
+      if (showExitConfirm) {
+        setShowExitConfirm(false);
+        return;
+      }
+      if (showExport) {
+        setShowExport(false);
+        return;
+      }
+      if (showProjects) {
+        setShowProjects(false);
+        return;
+      }
+      if (showShortcuts) {
+        setShowShortcuts(false);
+        return;
+      }
+      if (mobileCloseSheetRef.current && mobileCloseSheetRef.current()) {
+        return;
+      }
+      if (appView === 'editor') {
+        stopPlayback();
+        setAppView('home');
+        return;
+      }
+      // On Home Screen: show exit confirmation dialog instead of quitting immediately
+      setShowExitConfirm(true);
+    });
+  }, [showExitConfirm, showExport, showProjects, showShortcuts, appView, stopPlayback]);
+
   return (
     <>
       {showSplash && (
@@ -1164,29 +1357,8 @@ export default function App() {
           }}
           onCreateNewProject={(ar) => handleCreateBlank(ar)}
           onCreateProjectWithFiles={(files, ar) => void handleCreateProjectWithFiles(files, ar)}
-          onOpenProject={(p) => {
-            stopPlayback();
-            setProject(normalizeProject(p));
-            setHistoryPast([]);
-            setHistoryFuture([]);
-            setCurrentTime(0);
-            setSelectedClipId(p.clips[0]?.id || null);
-            setAppView('editor');
-          }}
-          onDeleteProject={(id) => {
-            setSavedProjects((prev) => {
-              const next = prev.filter((p) => p.id !== id);
-              try {
-                localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-              } catch {
-                // ignore
-              }
-              if (id === project.id) {
-                setProject(next[0] || createBlankProject(lang));
-              }
-              return next;
-            });
-          }}
+          onOpenProject={(p) => void handleOpenSavedProject(p)}
+          onDeleteProject={handleDeleteSavedProject}
           onRequestStoragePermission={requestPhoneMediaPermissions}
         />
       ) : useMobileUI ? (
@@ -1207,6 +1379,7 @@ export default function App() {
           zoom={zoom}
           snapEnabled={snapEnabled}
           showDesktopSwitch={!isSmallViewport}
+          closeSheetRef={mobileCloseSheetRef}
           onGoHome={() => {
             stopPlayback();
             setAppView('home');
@@ -1376,29 +1549,9 @@ export default function App() {
         currentProjectId={project.id}
         projects={savedProjects}
         onClose={() => setShowProjects(false)}
-        onOpenProject={(p) => {
-          stopPlayback();
-          setProject(normalizeProject(p));
-          setHistoryPast([]);
-          setHistoryFuture([]);
-          setCurrentTime(0);
-          setSelectedClipId(p.clips[0]?.id || null);
-        }}
+        onOpenProject={(p) => void handleOpenSavedProject(p)}
         onCreateBlank={handleCreateBlank}
-        onDeleteProject={(id) => {
-          setSavedProjects((prev) => {
-            const next = prev.filter((p) => p.id !== id);
-            try {
-              localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-            } catch {
-              // ignore
-            }
-            if (id === project.id) {
-              setProject(next[0] || createBlankProject(lang));
-            }
-            return next;
-          });
-        }}
+        onDeleteProject={handleDeleteSavedProject}
       />
 
       <ShortcutsModal
@@ -1406,6 +1559,54 @@ export default function App() {
         lang={lang}
         onClose={() => setShowShortcuts(false)}
       />
+
+      {/* Home Exit Confirmation Warning Dialog (Yes / No) */}
+      {showExitConfirm && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowExitConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl bg-[#141319] border border-white/12 shadow-2xl p-6 space-y-5 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#d92b3a]/15 border border-[#f24957]/30 flex items-center justify-center">
+              <img
+                src="/foxcut-logo.png"
+                alt="RED FOX"
+                className="w-10 h-10 object-contain"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-base font-extrabold text-white">
+                {t(lang, 'exitConfirmTitle')}
+              </h3>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                {t(lang, 'exitConfirmDesc')}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowExitConfirm(false)}
+                className="min-h-[46px] rounded-2xl bg-[#1d202a] hover:bg-[#262a37] border border-white/12 text-white font-bold text-xs cursor-pointer transition-colors"
+              >
+                {t(lang, 'exitNo')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExitConfirm(false);
+                  exitNativeApp();
+                }}
+                className="min-h-[46px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white font-bold text-xs cursor-pointer transition-colors shadow-lg shadow-[#d92b3a]/25"
+              >
+                {t(lang, 'exitYes')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

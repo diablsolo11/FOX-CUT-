@@ -100,6 +100,7 @@ interface MobileStudioProps {
     patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
     commit?: boolean
   ) => void;
+  closeSheetRef?: { current: (() => boolean) | null };
 }
 
 export function MobileStudio({
@@ -152,12 +153,27 @@ export function MobileStudio({
   onChangeFps,
   onUpdateClip,
   onUpdateClipTiming,
+  closeSheetRef,
 }: MobileStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 320 });
   const [activeSheet, setActiveSheet] = useState<MobileSheetType>(null);
   const [mediaPipMode, setMediaPipMode] = useState(false);
+
+  useEffect(() => {
+    if (!closeSheetRef) return;
+    closeSheetRef.current = () => {
+      if (activeSheet !== null) {
+        setActiveSheet(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      closeSheetRef.current = null;
+    };
+  }, [activeSheet, closeSheetRef]);
   const [targetLane, setTargetLane] = useState<number>(0);
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{

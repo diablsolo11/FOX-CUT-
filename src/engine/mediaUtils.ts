@@ -1,4 +1,5 @@
 import { AspectRatio, MediaAsset, TimelineClip } from '../types/editor';
+import { registerLiveMediaUrl, saveMediaRecordToVault } from './mediaStorage';
 
 export function getCanvasDimensions(
   aspectRatio: AspectRatio,
@@ -70,6 +71,7 @@ export function extractWaveformFromBuffer(buffer: AudioBuffer, bars = 64): numbe
 export async function createAudioAssetFromBlob(blob: Blob, name: string): Promise<MediaAsset> {
   const url = URL.createObjectURL(blob);
   const id = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  registerLiveMediaUrl(id, url);
   try {
     const arrayBuf = await blob.arrayBuffer();
     const AudioCtx =
@@ -78,22 +80,28 @@ export async function createAudioAssetFromBlob(blob: Blob, name: string): Promis
     const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
     const waveform = extractWaveformFromBuffer(decoded, 64);
     await ctx.close();
+    const duration = Math.max(0.6, decoded.duration || 3);
+    void saveMediaRecordToVault({ id, blob, name, kind: 'audio', duration, waveform });
     return {
       id,
+      mediaStorageId: id,
       name,
       kind: 'audio',
       src: url,
-      duration: Math.max(0.6, decoded.duration || 3),
+      duration,
       waveform,
     };
   } catch {
+    const waveform = Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 19) % 70) / 100);
+    void saveMediaRecordToVault({ id, blob, name, kind: 'audio', duration: 5, waveform });
     return {
       id,
+      mediaStorageId: id,
       name,
       kind: 'audio',
       src: url,
       duration: 5,
-      waveform: Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 19) % 70) / 100),
+      waveform,
     };
   }
 }
@@ -109,6 +117,8 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
     file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|bmp|avif)$/.test(lower);
   const isAudio =
     file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac|opus|wma)$/.test(lower);
+
+  registerLiveMediaUrl(id, url);
 
   if (isVideo) {
     return new Promise((resolve) => {
@@ -144,16 +154,31 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
         } catch {
           thumbnail = '';
         }
+        const duration =
+          Number.isFinite(video.duration) && video.duration > 0 ? Math.min(video.duration, 300) : 5;
+        const width = video.videoWidth || 1280;
+        const height = video.videoHeight || 720;
         cleanup();
+        void saveMediaRecordToVault({
+          id,
+          blob: file,
+          name: file.name,
+          kind: 'video',
+          duration,
+          width,
+          height,
+          thumbnail,
+        });
         resolve({
           id,
+          mediaStorageId: id,
           name: file.name,
           kind: 'video',
           src: url,
           thumbnail,
-          duration: Number.isFinite(video.duration) && video.duration > 0 ? Math.min(video.duration, 300) : 5,
-          width: video.videoWidth || 1280,
-          height: video.videoHeight || 720,
+          duration,
+          width,
+          height,
         });
       };
 
@@ -168,15 +193,27 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
+        const width = img.naturalWidth || 1280;
+        const height = img.naturalHeight || 720;
+        void saveMediaRecordToVault({
+          id,
+          blob: file,
+          name: file.name,
+          kind: 'image',
+          duration: 4,
+          width,
+          height,
+        });
         resolve({
           id,
+          mediaStorageId: id,
           name: file.name,
           kind: 'image',
           src: url,
           thumbnail: url,
           duration: 4,
-          width: img.naturalWidth || 1280,
-          height: img.naturalHeight || 720,
+          width,
+          height,
         });
       };
       img.onerror = () => resolve(null);
@@ -192,22 +229,42 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
       const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
       const waveform = extractWaveformFromBuffer(decoded, 64);
       await ctx.close();
+      const duration = decoded.duration || 10;
+      void saveMediaRecordToVault({
+        id,
+        blob: file,
+        name: file.name,
+        kind: 'audio',
+        duration,
+        waveform,
+      });
       return {
         id,
+        mediaStorageId: id,
         name: file.name,
         kind: 'audio',
         src: url,
-        duration: decoded.duration || 10,
+        duration,
         waveform,
       };
     } catch {
+      const waveform = Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 19) % 70) / 100);
+      void saveMediaRecordToVault({
+        id,
+        blob: file,
+        name: file.name,
+        kind: 'audio',
+        duration: 10,
+        waveform,
+      });
       return {
         id,
+        mediaStorageId: id,
         name: file.name,
         kind: 'audio',
         src: url,
         duration: 10,
-        waveform: Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 19) % 70) / 100),
+        waveform,
       };
     }
   }

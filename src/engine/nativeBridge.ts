@@ -17,11 +17,20 @@ interface CapacitorSharePlugin {
   }) => Promise<void>;
 }
 
+interface CapacitorAppPlugin {
+  addListener?: (
+    eventName: 'backButton',
+    listenerFunc: (info: { canGoBack?: boolean }) => void
+  ) => Promise<{ remove: () => Promise<void> }> | { remove: () => void };
+  exitApp?: () => Promise<void> | void;
+}
+
 interface CapacitorGlobal {
   isNativePlatform?: () => boolean;
   Plugins?: {
     Filesystem?: CapacitorFilesystemPlugin;
     Share?: CapacitorSharePlugin;
+    App?: CapacitorAppPlugin;
   };
 }
 
@@ -36,6 +45,7 @@ interface WakeLockSentinelLike {
 
 let activeWakeLock: WakeLockSentinelLike | null = null;
 let wakeLockDesired = false;
+let mediaPermissionRequestedOnce = false;
 
 function getCapacitor(): CapacitorGlobal | undefined {
   return (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
@@ -53,7 +63,9 @@ export function isNativeAndroidApp(): boolean {
   }
 }
 
-export async function requestPhoneMediaPermissions(): Promise<boolean> {
+export async function requestPhoneMediaPermissions(force = false): Promise<boolean> {
+  if (mediaPermissionRequestedOnce && !force) return true;
+  mediaPermissionRequestedOnce = true;
   try {
     const fsPlugin = getCapacitor()?.Plugins?.Filesystem;
     if (fsPlugin?.requestPermissions) {
@@ -61,9 +73,114 @@ export async function requestPhoneMediaPermissions(): Promise<boolean> {
       return res?.publicStorage !== 'denied';
     }
   } catch {
-    // Web browser or permission already handled by OS file picker
+    // Web browser or permission already handled by OS gallery picker
   }
   return true;
+}
+
+let exitingApp = false;
+
+/**
+ * Exits the native Android APK cleanly when the user confirms exit on the Home screen.
+ */
+export function exitNativeApp(): void {
+  exitingApp = true;
+  try {
+    const appPlugin = getCapacitor()?.Plugins?.App;
+    if (appPlugin?.exitApp) {
+      void appPlugin.exitApp();
+      return;
+    }
+    const navApp = (navigator as unknown as { app?: { exitApp?: () => void } }).app;
+    if (navApp?.exitApp) {
+      navApp.exitApp();
+      return;
+    }
+    // Unwind sentinel history guard so Android BridgeActivity finishes the activity cleanly
+    if (window.history.length > 1) {
+      window.history.go(-window.history.length);
+    }
+    window.close();
+  } catch {
+    // ignore in regular browser tabs
+  }
+}
+
+/**
+ * Registers a unified Android hardware back button + WebView history back listener
+ * so pressing Back navigates step-by-step instead of closing the app abruptly.
+ */
+export function registerBackNavigationListener(onBack: () => void): () => void {
+  const cleanups: Array<() => void> = [];
+  let lastHandledMs = 0;
+
+  const invokeOnce = () => {
+    if (exitingApp) return;
+    const now = performance.now();
+    if (now - lastHandledMs < 180) return;
+    lastHandledMs = now;
+    onBack();
+  };
+
+  // 1. Native Capacitor App plugin backButton event (Android APK when available)
+  try {
+    const appPlugin = getCapacitor()?.Plugins?.App;
+    if (appPlugin?.addListener) {
+      const handleMaybePromise = appPlugin.addListener('backButton', () => {
+        invokeOnce();
+      });
+      if (handleMaybePromise && typeof (handleMaybePromise as Promise<{ remove: () => Promise<void> }>).then === 'function') {
+        void (handleMaybePromise as Promise<{ remove: () => Promise<void> }>).then((handle) => {
+          cleanups.push(() => {
+            void handle.remove();
+          });
+        });
+      } else if (handleMaybePromise && typeof (handleMaybePromise as { remove?: () => void }).remove === 'function') {
+        cleanups.push(() => (handleMaybePromise as { remove: () => void }).remove());
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // 2. Fallback WebView/Cordova backbutton event
+  const onCordovaBack = (ev: Event) => {
+    if (exitingApp) return;
+    ev.preventDefault();
+    invokeOnce();
+  };
+  document.addEventListener('backbutton', onCordovaBack, false);
+  cleanups.push(() => document.removeEventListener('backbutton', onCordovaBack, false));
+
+  // 3. Browser / Android WebView history popstate guard (keeps a sentinel state on the stack)
+  try {
+    if (!window.history.state || !window.history.state.__foxcutGuard) {
+      window.history.pushState({ __foxcutGuard: true }, '');
+    }
+  } catch {
+    // ignore
+  }
+  const onPopState = () => {
+    if (exitingApp) return;
+    try {
+      window.history.pushState({ __foxcutGuard: true }, '');
+    } catch {
+      // ignore
+    }
+    invokeOnce();
+  };
+  window.addEventListener('popstate', onPopState);
+  cleanups.push(() => window.removeEventListener('popstate', onPopState));
+
+  return () => {
+    cleanups.forEach((fn) => {
+      try {
+        fn();
+      } catch {
+        // ignore
+      }
+    });
+  };
 }
 
 export async function requestMicrophonePermission(): Promise<boolean> {

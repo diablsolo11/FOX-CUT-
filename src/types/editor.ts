@@ -187,6 +187,7 @@ export interface MediaAsset {
   nameAr?: string;
   kind: 'video' | 'image' | 'audio';
   src: string;
+  mediaStorageId?: string;
   thumbnail?: string;
   duration: number;
   width?: number;
@@ -225,6 +226,7 @@ export interface TimelineClip {
   kind: ClipKind;
   name: string;
   assetId?: string;
+  mediaStorageId?: string;
   src?: string;
   thumbnail?: string;
   synthPresetId?: SynthAudioPresetId;

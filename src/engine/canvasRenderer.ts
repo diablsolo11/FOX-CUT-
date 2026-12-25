@@ -86,6 +86,74 @@ function buildFilterString(clip: TimelineClip): {
   };
 }
 
+const lastVideoFrameCache = new WeakMap<
+  HTMLVideoElement,
+  { canvas: HTMLCanvasElement; lastCapturedMs: number }
+>();
+
+function captureVideoFallbackFrame(video: HTMLVideoElement) {
+  if (video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0 || video.seeking) {
+    return;
+  }
+  const now = performance.now();
+  const existing = lastVideoFrameCache.get(video);
+  if (existing && now - existing.lastCapturedMs < 180) return;
+
+  const targetW = Math.min(640, video.videoWidth);
+  const targetH = Math.max(2, Math.round((targetW / video.videoWidth) * video.videoHeight));
+  const canvas = existing ? existing.canvas : document.createElement('canvas');
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  const cctx = canvas.getContext('2d');
+  if (cctx) {
+    try {
+      cctx.drawImage(video, 0, 0, targetW, targetH);
+      lastVideoFrameCache.set(video, { canvas, lastCapturedMs: now });
+    } catch {
+      // ignore transient decode errors
+    }
+  }
+}
+
+function resolveDrawableSource(
+  clip: TimelineClip,
+  mediaCache: MediaCache
+): { drawable: CanvasImageSource; srcW: number; srcH: number } | null {
+  if (clip.kind === 'video') {
+    const video = mediaCache.videos.get(clip.src || '');
+    if (video) {
+      if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+        captureVideoFallbackFrame(video);
+        return { drawable: video, srcW: video.videoWidth, srcH: video.videoHeight };
+      }
+      // Mid-seek or Android MediaCodec momentary stall: draw last clean frame instead of flashing black!
+      const cached = lastVideoFrameCache.get(video);
+      if (cached && cached.canvas.width > 0) {
+        return { drawable: cached.canvas, srcW: cached.canvas.width, srcH: cached.canvas.height };
+      }
+    }
+    // Fallback to clip thumbnail while first video frame decodes
+    if (clip.thumbnail) {
+      let thumbImg = mediaCache.images.get(clip.thumbnail);
+      if (!thumbImg) {
+        thumbImg = new Image();
+        thumbImg.src = clip.thumbnail;
+        mediaCache.images.set(clip.thumbnail, thumbImg);
+      }
+      if (thumbImg.complete && thumbImg.naturalWidth > 0) {
+        return { drawable: thumbImg, srcW: thumbImg.naturalWidth, srcH: thumbImg.naturalHeight };
+      }
+    }
+    return null;
+  }
+
+  const img = mediaCache.images.get(clip.src || '');
+  if (!img || !img.complete || img.naturalWidth === 0) return null;
+  return { drawable: img, srcW: img.naturalWidth, srcH: img.naturalHeight };
+}
+
 function drawVisualClip(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -99,24 +167,10 @@ function drawVisualClip(
   extraScale = 1,
   extraRotation = 0
 ) {
-  const source =
-    clip.kind === 'video'
-      ? mediaCache.videos.get(clip.src || '')
-      : mediaCache.images.get(clip.src || '');
+  const resolved = resolveDrawableSource(clip, mediaCache);
+  if (!resolved) return;
 
-  if (!source) return;
-
-  let srcW = 1920;
-  let srcH = 1080;
-  if (source instanceof HTMLVideoElement) {
-    if (source.readyState < 2) return;
-    srcW = source.videoWidth || 1920;
-    srcH = source.videoHeight || 1080;
-  } else {
-    if (!source.complete || source.naturalWidth === 0) return;
-    srcW = source.naturalWidth;
-    srcH = source.naturalHeight;
-  }
+  const { drawable: source, srcW, srcH } = resolved;
 
   const localTime = Math.max(0, time - clip.start);
   const progress = Math.min(1, localTime / Math.max(0.01, clip.duration));
@@ -264,24 +318,10 @@ function drawPipVisualClip(
   mediaCache: MediaCache,
   isSelected: boolean
 ) {
-  const source =
-    clip.kind === 'video'
-      ? mediaCache.videos.get(clip.src || '')
-      : mediaCache.images.get(clip.src || '');
+  const resolved = resolveDrawableSource(clip, mediaCache);
+  if (!resolved) return;
 
-  if (!source) return;
-
-  let srcW = 1280;
-  let srcH = 720;
-  if (source instanceof HTMLVideoElement) {
-    if (source.readyState < 2) return;
-    srcW = source.videoWidth || 1280;
-    srcH = source.videoHeight || 720;
-  } else {
-    if (!source.complete || source.naturalWidth === 0) return;
-    srcW = source.naturalWidth;
-    srcH = source.naturalHeight;
-  }
+  const { drawable: source, srcW, srcH } = resolved;
 
   const localTime = Math.max(0, time - clip.start);
   const trDur = Math.min(clip.transitionDuration || 0.45, clip.duration * 0.4);
@@ -499,6 +539,7 @@ function drawTextOverlay(
   ctx.scale(clip.scale * animScale, clip.scale * animScale);
 
   ctx.font = `${tp.fontWeight} ${fontSizePx}px "${tp.fontFamily}", "Cairo", "IBM Plex Sans Arabic", sans-serif`;
+  ctx.direction = /[\u0600-\u06FF]/.test(visibleText) ? 'rtl' : 'ltr';
   ctx.textAlign = tp.align;
   ctx.textBaseline = 'middle';
 
@@ -1517,13 +1558,20 @@ export function renderFrameToCanvas(
     });
   }
 
-  // 3. Render Overlay track (Text & Stickers)
+  // 3. Render Overlay track (Text & Stickers; enforce single active auto-caption per frame to prevent stacking)
   if (!project.tracks.overlay.hidden) {
-    const overlays = project.clips
+    const activeOverlays = project.clips
       .filter((c) => c.track === 'overlay' && time >= c.start && time < c.start + c.duration)
       .sort((a, b) => a.start - b.start);
 
-    overlays.forEach((clip) => {
+    const activeCaptions = activeOverlays.filter((c) => c.kind === 'text' && c.id.startsWith('cap-'));
+    const latestCaptionId =
+      activeCaptions.length > 0 ? activeCaptions[activeCaptions.length - 1].id : null;
+
+    activeOverlays.forEach((clip) => {
+      if (clip.kind === 'text' && clip.id.startsWith('cap-') && clip.id !== latestCaptionId) {
+        return;
+      }
       const isSelected = !options.isExporting && options.selectedClipId === clip.id;
       if (clip.kind === 'text') {
         drawTextOverlay(ctx, clip, time, width, height, isSelected);
