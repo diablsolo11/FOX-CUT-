@@ -1,9 +1,9 @@
 {
-  "latest_version_code": 28,
-  "latest_version_name": "v2.6.18",
-  "required_native_shell": 3,
-  "ota_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.18/foxcut-update-bundle.zip",
-  "ota_bundle_size": 14796590,
-  "changelog": "تحديث جديد لـ FoxCut (v2.6.18): تحسينات في المونتاج والتصدير، خصوصية المعرض، أزرار الرجوع والخروج، وتحديث خفيف وسريع.",
-  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.18/FoxCut-RED-FOX-signed.apk"
+  "latest_version_code": 29,
+  "latest_version_name": "v2.6.19",
+  "required_native_shell": 4,
+  "ota_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.19/foxcut-update-bundle.zip",
+  "ota_bundle_size": 400619,
+  "changelog": "تحديث جديد لـ FoxCut (v2.6.19): تحسينات في المونتاج والتصدير، خصوصية المعرض، أزرار الرجوع والخروج، وتحديث خفيف وسريع.",
+  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.19/FoxCut-RED-FOX-signed.apk"
 }
