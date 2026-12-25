@@ -1429,12 +1429,14 @@ export default function App() {
                     ? t(lang, 'bgDownloadComplete')
                     : bgDownload.stage === 'transcribing'
                     ? t(lang, 'captionsLocalTranscribing')
-                    : t(lang, 'bgDownloadRunning')}
+                    : bgDownload.stage === 'downloading'
+                    ? t(lang, 'bgDownloadRunning')
+                    : t(lang, 'captionsLoadingFromCache')}
                 </span>
               </span>
               {!bgDownload.justCompleted && (
                 <span dir="ltr" className="font-mono-tabular text-[#f24957] font-extrabold shrink-0">
-                  {bgDownload.stage === 'transcribing' ? '...' : `${bgDownload.progress}%`}
+                  {bgDownload.stage === 'downloading' ? `${bgDownload.progress}%` : '...'}
                 </span>
               )}
             </div>
@@ -1443,16 +1445,16 @@ export default function App() {
                 <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                   <div
                     className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] to-[#ff7b86] transition-all duration-200 ${
-                      bgDownload.stage === 'transcribing' ? 'animate-pulse w-full' : ''
+                      bgDownload.stage !== 'downloading' ? 'animate-pulse w-full' : ''
                     }`}
                     style={
-                      bgDownload.stage === 'transcribing'
+                      bgDownload.stage !== 'downloading'
                         ? undefined
                         : { width: `${Math.max(4, bgDownload.progress)}%` }
                     }
                   />
                 </div>
-                {bgDownload.stage !== 'transcribing' && bgDownload.totalBytes > 0 && (
+                {bgDownload.stage === 'downloading' && bgDownload.totalBytes > 0 && (
                   <div className="flex items-center justify-between text-[10px] text-neutral-300">
                     <span dir="ltr" className="font-mono-tabular">
                       {formatBytesMB(bgDownload.loadedBytes)} / {formatBytesMB(bgDownload.totalBytes)}

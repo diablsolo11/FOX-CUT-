@@ -51,10 +51,10 @@ interface WorkerResponse {
   error?: string;
 }
 
-const OFFLINE_CACHE_FLAG_PREFIX = 'foxcut_whisper_ts_v2_ready_';
+const OFFLINE_CACHE_FLAG_PREFIX = 'foxcut_whisper_ts_v3_ready_';
 const MODEL_APPROX_BYTES: Record<OfflineModelTier, number> = {
-  pro: 145 * 1024 * 1024,
-  lite: 68 * 1024 * 1024,
+  pro: 213 * 1024 * 1024,
+  lite: 74 * 1024 * 1024,
 };
 
 let sharedWorker: Worker | null = null;
@@ -64,12 +64,12 @@ const activePreloadPromises = new Map<OfflineModelTier, Promise<OfflineModelTier
 let bgState: BackgroundDownloadState = {
   active: false,
   mode: null,
-  tier: 'pro',
+  tier: 'lite',
   stage: 'loading',
   progress: 0,
   loadedBytes: 0,
-  totalBytes: MODEL_APPROX_BYTES.pro,
-  remainingBytes: MODEL_APPROX_BYTES.pro,
+  totalBytes: MODEL_APPROX_BYTES.lite,
+  remainingBytes: MODEL_APPROX_BYTES.lite,
   fileName: '',
   justCompleted: false,
   error: null,
@@ -116,11 +116,224 @@ export function formatBytesMB(bytes: number): string {
   return `${mb.toFixed(1)} MB`;
 }
 
+interface AndroidModelStoreBridge {
+  getModelsDirUrl?: () => string;
+  hasFile?: (safeName: string) => boolean;
+  getFileSize?: (safeName: string) => number;
+  readChunkBase64?: (safeName: string, offset: number, length: number) => string;
+  downloadFile?: (url: string, safeName: string, txId: string) => void;
+}
+
+function getNativeModelStore(): AndroidModelStoreBridge | undefined {
+  const store = (window as unknown as { AndroidModelStore?: AndroidModelStoreBridge })
+    .AndroidModelStore;
+  if (store?.hasFile && store?.downloadFile && store?.getModelsDirUrl) {
+    return store;
+  }
+  return undefined;
+}
+
+function tierToNativeOnnxNames(tier: OfflineModelTier): [string, string] {
+  if (tier === 'pro') {
+    return [
+      'onnx-community_whisper-small_timestamped_resolve_main_onnx_encoder_model_q4.onnx',
+      'onnx-community_whisper-small_timestamped_resolve_main_onnx_decoder_model_merged_quantized.onnx',
+    ];
+  }
+  return [
+    'onnx-community_whisper-base_timestamped_resolve_main_onnx_encoder_model_quantized.onnx',
+    'onnx-community_whisper-base_timestamped_resolve_main_onnx_decoder_model_merged_quantized.onnx',
+  ];
+}
+
+const nativeDownloadCallbacks = new Map<
+  string,
+  {
+    onProgress: (safeName: string, loaded: number, total: number) => void;
+    resolve: (res: { ok: boolean; err: string; size: number }) => void;
+  }
+>();
+let nativeCallbacksInstalled = false;
+
+function ensureNativeModelCallbacks() {
+  if (nativeCallbacksInstalled || typeof window === 'undefined') return;
+  nativeCallbacksInstalled = true;
+  const win = window as unknown as {
+    __foxcutModelDownloadProgress?: (
+      txId: string,
+      safeName: string,
+      loaded: number,
+      total: number
+    ) => void;
+    __foxcutModelDownloadDone?: (
+      txId: string,
+      ok: boolean,
+      err: string,
+      size: number
+    ) => void;
+  };
+  win.__foxcutModelDownloadProgress = (txId, safeName, loaded, total) => {
+    nativeDownloadCallbacks.get(txId)?.onProgress(safeName, loaded, total);
+  };
+  win.__foxcutModelDownloadDone = (txId, ok, err, size) => {
+    const entry = nativeDownloadCallbacks.get(txId);
+    if (entry) {
+      nativeDownloadCallbacks.delete(txId);
+      entry.resolve({ ok, err, size });
+    }
+  };
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+async function readPermanentNativeModelFile(
+  store: AndroidModelStoreBridge,
+  safeName: string
+): Promise<ArrayBuffer | null> {
+  // 1. Fast path: read directly via Capacitor local file server (C++/Java stream, zero Base64!)
+  try {
+    const baseUrl = store.getModelsDirUrl?.() || '';
+    if (baseUrl) {
+      const res = await fetch(`${baseUrl}/${encodeURIComponent(safeName)}`);
+      if (res.ok) {
+        return await res.arrayBuffer();
+      }
+    }
+  } catch {
+    // fall back to chunked RandomAccessFile read
+  }
+
+  // 2. Guaranteed fallback: read chunks via AndroidModelStore.readChunkBase64
+  try {
+    if (!store.getFileSize || !store.readChunkBase64) return null;
+    const total = store.getFileSize(safeName);
+    if (!total || total <= 0) return null;
+    const out = new Uint8Array(total);
+    const CHUNK = 1024 * 1024; // 1 MB chunks
+    let offset = 0;
+    while (offset < total) {
+      const len = Math.min(CHUNK, total - offset);
+      const b64 = store.readChunkBase64(safeName, offset, len);
+      if (!b64) return null;
+      const bytes = base64ToUint8Array(b64);
+      out.set(bytes, offset);
+      offset += bytes.byteLength;
+    }
+    return out.buffer;
+  } catch {
+    return null;
+  }
+}
+
+function handleNativeModelGetRequest(
+  worker: Worker,
+  txId: string,
+  url: string,
+  safeName: string
+) {
+  const store = getNativeModelStore();
+  if (!store) {
+    worker.postMessage({
+      action: 'native-model-result',
+      txId,
+      ok: false,
+      fromDisk: false,
+      error: 'NO_NATIVE_STORE',
+    });
+    return;
+  }
+
+  ensureNativeModelCallbacks();
+
+  void (async () => {
+    try {
+      let fromDisk = Boolean(store.hasFile?.(safeName));
+      if (!fromDisk) {
+        const dlRes = await new Promise<{ ok: boolean; err: string; size: number }>((resolve) => {
+          nativeDownloadCallbacks.set(txId, {
+            onProgress: (name, loaded, total) => {
+              worker.postMessage({
+                action: 'native-model-progress',
+                txId,
+                safeName: name,
+                loaded,
+                total,
+              });
+            },
+            resolve,
+          });
+          store.downloadFile?.(url, safeName, txId);
+        });
+        if (!dlRes.ok) {
+          worker.postMessage({
+            action: 'native-model-result',
+            txId,
+            ok: false,
+            fromDisk: false,
+            error: dlRes.err || 'NATIVE_DOWNLOAD_FAILED',
+          });
+          return;
+        }
+      }
+
+      const buf = await readPermanentNativeModelFile(store, safeName);
+      if (!buf) {
+        worker.postMessage({
+          action: 'native-model-result',
+          txId,
+          ok: false,
+          fromDisk,
+          error: 'NATIVE_READ_FAILED',
+        });
+        return;
+      }
+
+      worker.postMessage(
+        {
+          action: 'native-model-result',
+          txId,
+          ok: true,
+          fromDisk,
+          buffer: buf,
+        },
+        [buf]
+      );
+    } catch (err) {
+      worker.postMessage({
+        action: 'native-model-result',
+        txId,
+        ok: false,
+        fromDisk: false,
+        error: err instanceof Error ? err.message : 'NATIVE_STORE_ERROR',
+      });
+    }
+  })();
+}
+
 function getWorker(): Worker {
   if (!sharedWorker) {
-    sharedWorker = new Worker(new URL('./whisperWorker.ts', import.meta.url), {
+    const w = new Worker(new URL('./whisperWorker.ts', import.meta.url), {
       type: 'module',
     });
+    w.addEventListener('message', (ev: MessageEvent) => {
+      const msg = ev.data as {
+        type?: string;
+        txId?: string;
+        url?: string;
+        safeName?: string;
+      };
+      if (msg && msg.type === 'native-model-get' && msg.txId && msg.url && msg.safeName) {
+        handleNativeModelGetRequest(w, msg.txId, msg.url, msg.safeName);
+      }
+    });
+    sharedWorker = w;
   }
   return sharedWorker;
 }
@@ -157,21 +370,54 @@ export function markOfflineModelReady(tier: OfflineModelTier) {
 
 export async function isOfflineSpeechModelCached(tier: OfflineModelTier): Promise<boolean> {
   ensurePersistentOfflineStorage();
+
+  // 1. Android APK permanent internal storage (/files/whisper_models) — 100% permanent forever!
+  const nativeStore = getNativeModelStore();
+  if (nativeStore?.hasFile) {
+    try {
+      const [encFile, decFile] = tierToNativeOnnxNames(tier);
+      const ok = Boolean(nativeStore.hasFile(encFile) && nativeStore.hasFile(decFile));
+      if (ok) {
+        markOfflineModelReady(tier);
+        return true;
+      }
+      try {
+        localStorage.removeItem(`${OFFLINE_CACHE_FLAG_PREFIX}${tier}`);
+      } catch {
+        // ignore
+      }
+      return false;
+    } catch {
+      // fall through
+    }
+  }
+
+  // 2. Web / PC Browser CacheStorage
   const modelKey = tier === 'pro' ? 'whisper-small_timestamped' : 'whisper-base_timestamped';
+  const encoderHint =
+    tier === 'pro' ? 'encoder_model_q4.onnx' : 'encoder_model_quantized.onnx';
+  const decoderHint = 'decoder_model_merged_quantized.onnx';
+
   try {
     if (typeof caches !== 'undefined') {
       const cache = await caches.open('transformers-cache');
       const keys = await cache.keys();
-      const hasOnnx = keys.some(
-        (req) => req.url.includes(modelKey) && req.url.endsWith('.onnx')
-      );
-      if (hasOnnx) {
+      const urls = keys.map((req) => req.url);
+      const hasEncoder = urls.some((u) => u.includes(modelKey) && u.includes(encoderHint));
+      const hasDecoder = urls.some((u) => u.includes(modelKey) && u.includes(decoderHint));
+      if (hasEncoder && hasDecoder) {
         markOfflineModelReady(tier);
         return true;
       }
+      try {
+        localStorage.removeItem(`${OFFLINE_CACHE_FLAG_PREFIX}${tier}`);
+      } catch {
+        // ignore
+      }
+      return false;
     }
   } catch {
-    // fallback to localStorage flag
+    // fallback to localStorage flag if Cache API is restricted
   }
   try {
     return localStorage.getItem(`${OFFLINE_CACHE_FLAG_PREFIX}${tier}`) === '1';
@@ -605,7 +851,18 @@ export function preloadOfflineSpeechModel(
 
     worker.addEventListener('message', handleMessage);
     worker.addEventListener('error', handleError);
-    worker.postMessage({ id: reqId, action: 'preload', tier });
+    const nativeStore = getNativeModelStore();
+    const [encFile, decFile] = tierToNativeOnnxNames(tier);
+    const nativeTierCached = Boolean(
+      nativeStore?.hasFile && nativeStore.hasFile(encFile) && nativeStore.hasFile(decFile)
+    );
+    worker.postMessage({
+      id: reqId,
+      action: 'preload',
+      tier,
+      useNativeStore: Boolean(nativeStore),
+      nativeTierCached,
+    });
   });
 
   activePreloadPromises.set(tier, promise);
@@ -620,7 +877,7 @@ export function transcribeAudioOnDevice(
   durationSec: number,
   speechLang: string,
   timelineOffsetStart = 0,
-  tier: OfflineModelTier = 'pro',
+  tier: OfflineModelTier = 'lite',
   onProgress?: (p: LocalTranscribeProgress) => void
 ): Promise<LocalTranscribeResult> {
   if (clearCompletedTimer !== null) {
@@ -628,16 +885,15 @@ export function transcribeAudioOnDevice(
     clearCompletedTimer = null;
   }
 
-  const approx = MODEL_APPROX_BYTES[tier];
   updateBgState({
     active: true,
     mode: 'transcribe',
     tier,
     stage: 'loading',
-    progress: 2,
+    progress: 15,
     loadedBytes: 0,
-    totalBytes: approx,
-    remainingBytes: approx,
+    totalBytes: 0,
+    remainingBytes: 0,
     fileName: '',
     justCompleted: false,
     error: null,
@@ -737,6 +993,11 @@ export function transcribeAudioOnDevice(
     worker.addEventListener('error', handleError);
 
     const copy = new Float32Array(pcm16k);
+    const nativeStore = getNativeModelStore();
+    const [encFile, decFile] = tierToNativeOnnxNames(tier);
+    const nativeTierCached = Boolean(
+      nativeStore?.hasFile && nativeStore.hasFile(encFile) && nativeStore.hasFile(decFile)
+    );
     worker.postMessage(
       {
         id: reqId,
@@ -744,6 +1005,8 @@ export function transcribeAudioOnDevice(
         tier,
         audio: copy,
         language: mapSpeechLangToWhisper(speechLang),
+        useNativeStore: Boolean(nativeStore),
+        nativeTierCached,
       },
       [copy.buffer]
     );

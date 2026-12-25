@@ -132,7 +132,7 @@ export function AutoCaptionsPanel({
     transcribableClips.length > 0 ? 'video' : 'mic'
   );
   const [speechLang, setSpeechLang] = useState<string>('auto');
-  const [modelTier, setModelTier] = useState<OfflineModelTier>('pro');
+  const [modelTier, setModelTier] = useState<OfflineModelTier>('lite');
   const [offlineCached, setOfflineCached] = useState<{ pro: boolean; lite: boolean }>({
     pro: false,
     lite: false,
@@ -178,15 +178,20 @@ export function AutoCaptionsPanel({
   // Check which offline Whisper speech models are already cached on the phone & stay synced with background downloads
   useEffect(() => {
     let active = true;
-    const refreshCache = () => {
+    const refreshCache = (autoPickCached = false) => {
       void Promise.all([
         isOfflineSpeechModelCached('pro'),
         isOfflineSpeechModelCached('lite'),
       ]).then(([pro, lite]) => {
-        if (active) setOfflineCached({ pro, lite });
+        if (!active) return;
+        setOfflineCached({ pro, lite });
+        if (autoPickCached) {
+          if (pro && !lite) setModelTier('pro');
+          else if (lite) setModelTier('lite');
+        }
       });
     };
-    refreshCache();
+    refreshCache(true);
 
     const unsub = subscribeBackgroundDownload((st) => {
       if (!active) return;
@@ -972,15 +977,16 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Offline Download / Processing Progress Bar with Real MB Size & Background Persistence */}
+      {/* Offline Download / Local Cache Load / Transcription Progress Bar */}
       {((isBusy && localProgress) || bgDownload.active) && (() => {
-        const activeStage = bgDownload.active ? bgDownload.stage : localProgress?.stage || 'downloading';
+        const activeStage = bgDownload.active ? bgDownload.stage : localProgress?.stage || 'loading';
         const pct = bgDownload.active ? bgDownload.progress : localProgress?.progress || 0;
         const loadedBytes = bgDownload.active ? bgDownload.loadedBytes : localProgress?.loadedBytes || 0;
         const totalBytes = bgDownload.active ? bgDownload.totalBytes : localProgress?.totalBytes || 0;
         const remainingBytes = bgDownload.active
           ? bgDownload.remainingBytes
           : localProgress?.remainingBytes ?? Math.max(0, totalBytes - loadedBytes);
+        const isDownloading = activeStage === 'downloading';
         const isTranscribing = activeStage === 'transcribing';
 
         return (
@@ -989,27 +995,29 @@ export function AutoCaptionsPanel({
               <span className="text-neutral-100 font-semibold truncate">
                 {isTranscribing
                   ? t(lang, 'captionsLocalTranscribing')
-                  : t(lang, 'captionsDownloadingEngine')}
+                  : isDownloading
+                  ? t(lang, 'captionsDownloadingEngine')
+                  : t(lang, 'captionsLoadingFromCache')}
               </span>
               <span dir="ltr" className="font-mono-tabular text-[#f24957] font-extrabold shrink-0">
-                {isTranscribing ? '...' : `${pct}%`}
+                {isDownloading ? `${pct}%` : '...'}
               </span>
             </div>
 
             <div className="h-2 rounded-full bg-white/10 overflow-hidden">
               <div
                 className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] via-[#f24957] to-[#ff7b86] transition-all duration-200 ${
-                  isTranscribing ? 'animate-pulse w-full' : ''
+                  !isDownloading ? 'animate-pulse w-full' : ''
                 }`}
                 style={
-                  isTranscribing
+                  !isDownloading
                     ? undefined
                     : { width: `${Math.max(4, pct)}%` }
                 }
               />
             </div>
 
-            {!isTranscribing && totalBytes > 0 && (
+            {isDownloading && totalBytes > 0 && (
               <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">
                 <span dir="ltr" className="font-mono-tabular font-semibold text-white">
                   {formatBytesMB(loadedBytes)} / {formatBytesMB(totalBytes)}
@@ -1020,7 +1028,7 @@ export function AutoCaptionsPanel({
               </div>
             )}
 
-            {!isTranscribing && (
+            {isDownloading && (
               <div className="text-[10px] text-neutral-400 leading-snug flex items-center gap-1.5">
                 <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
                 <span>{t(lang, 'downloadBackgroundNote')}</span>
