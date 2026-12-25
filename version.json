@@ -1,9 +1,9 @@
 {
   "latest_version_code": 30,
   "latest_version_name": "v2.6.20",
-  "web_version": 1,
-  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.20-web.1/dist-web.zip",
-  "web_bundle_size": 402543,
-  "changelog": "تحديث واجهة خفيف لـ FoxCut (v2.6.20 • #1): Update",
+  "web_version": 2,
+  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.20-web.2/dist-web.zip",
+  "web_bundle_size": 415950,
+  "changelog": "تحديث واجهة خفيف لـ FoxCut (v2.6.20 • #2): Up date 01",
   "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.20/FoxCut-RED-FOX-signed.apk"
 }
