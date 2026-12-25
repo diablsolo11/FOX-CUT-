@@ -1,0 +1,385 @@
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Download, Loader2, X } from 'lucide-react';
+import { audioEngine } from '../engine/audioSynth';
+import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
+import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
+import { t } from '../i18n/translations';
+import { EditorProject, Language } from '../types/editor';
+
+interface ExportModalProps {
+  open: boolean;
+  project: EditorProject;
+  lang: Language;
+  totalDuration: number;
+  mediaCache: MediaCache;
+  onClose: () => void;
+}
+
+export function ExportModal({
+  open,
+  project,
+  lang,
+  totalDuration,
+  mediaCache,
+  onClose,
+}: ExportModalProps) {
+  const [fileName, setFileName] = useState(project.name || 'redfox-video');
+  const [resolution, setResolution] = useState<'720p' | '1080p'>('720p');
+  const [fps, setFps] = useState<30 | 60>(project.fps);
+  const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
+  const [progress, setProgress] = useState(0);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [downloadExt, setDownloadExt] = useState<'webm' | 'mp4'>('webm');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const cancelledRef = useRef(false);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setFileName(project.name || 'redfox-video');
+      setFps(project.fps);
+      setStatus('idle');
+      setProgress(0);
+      setErrorMsg('');
+      setDownloadUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    }
+    return () => {
+      cancelledRef.current = true;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+      audioEngine.stopTimelineAudio();
+    };
+  }, [open, project.name, project.fps]);
+
+  if (!open) return null;
+
+  const dims = getCanvasDimensions(project.aspectRatio, resolution);
+
+  const triggerDownload = (url: string, ext: string) => {
+    const cleanName = (fileName.trim() || 'redfox-video').replace(/[<>:"/\\|?*]+/g, '_');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${cleanName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleStartExport = async () => {
+    if (totalDuration <= 0.1) return;
+    cancelledRef.current = false;
+    setStatus('rendering');
+    setProgress(0);
+    setErrorMsg('');
+
+    try {
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = dims.width;
+      exportCanvas.height = dims.height;
+      const ctx = exportCanvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+      const canvasStream = exportCanvas.captureStream(fps);
+      const audioCtx = audioEngine.ensureContext();
+      const audioDest = audioCtx.createMediaStreamDestination();
+
+      const combinedStream = new MediaStream([
+        ...canvasStream.getVideoTracks(),
+        ...audioDest.stream.getAudioTracks(),
+      ]);
+
+      const mimeCandidates = [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+        'video/mp4',
+      ];
+      const supportedMime =
+        mimeCandidates.find((m) => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m)) || '';
+
+      const ext: 'webm' | 'mp4' = supportedMime.includes('mp4') ? 'mp4' : 'webm';
+      setDownloadExt(ext);
+
+      const recorder = new MediaRecorder(
+        combinedStream,
+        supportedMime
+          ? { mimeType: supportedMime, videoBitsPerSecond: resolution === '1080p' ? 8_000_000 : 4_500_000 }
+          : undefined
+      );
+      recorderRef.current = recorder;
+
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+      };
+
+      const recordingComplete = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => {
+          resolve(new Blob(chunks, { type: supportedMime || 'video/webm' }));
+        };
+      });
+
+      // Pre-seek any video clips to their starting point
+      project.clips
+        .filter((c) => c.kind === 'video' && c.src)
+        .forEach((c) => {
+          const v = mediaCache.videos.get(c.src || '');
+          if (v) {
+            v.muted = true;
+            v.currentTime = c.trimStart || 0;
+          }
+        });
+
+      await audioEngine.startTimelineAudio(project.clips, project.tracks, 0, audioDest);
+      recorder.start(200);
+
+      const startWall = performance.now();
+
+      await new Promise<void>((resolve) => {
+        const tick = (now: number) => {
+          if (cancelledRef.current) {
+            resolve();
+            return;
+          }
+          const elapsed = (now - startWall) / 1000;
+          const clamped = Math.min(totalDuration, elapsed);
+
+          // Keep active HTMLVideoElements synced
+          project.clips
+            .filter((c) => c.kind === 'video' && c.src && clamped >= c.start && clamped < c.start + c.duration)
+            .forEach((c) => {
+              const v = mediaCache.videos.get(c.src || '');
+              if (v) {
+                const targetVideoTime = (c.trimStart || 0) + (clamped - c.start) * c.speed;
+                if (v.paused) {
+                  v.playbackRate = c.speed;
+                  void v.play().catch(() => {});
+                }
+                if (Math.abs(v.currentTime - targetVideoTime) > 0.25) {
+                  v.currentTime = Math.min(v.duration || targetVideoTime, targetVideoTime);
+                }
+              }
+            });
+
+          renderFrameToCanvas(ctx, project, clamped, dims.width, dims.height, mediaCache, {
+            isExporting: true,
+          });
+
+          setProgress(Math.min(100, Math.round((clamped / totalDuration) * 100)));
+
+          if (elapsed >= totalDuration) {
+            resolve();
+            return;
+          }
+          rafRef.current = requestAnimationFrame(tick);
+        };
+        rafRef.current = requestAnimationFrame(tick);
+      });
+
+      audioEngine.stopTimelineAudio();
+      project.clips
+        .filter((c) => c.kind === 'video' && c.src)
+        .forEach((c) => {
+          const v = mediaCache.videos.get(c.src || '');
+          if (v && !v.paused) v.pause();
+        });
+
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+
+      if (cancelledRef.current) {
+        setStatus('idle');
+        return;
+      }
+
+      const blob = await recordingComplete;
+      const url = URL.createObjectURL(blob);
+      setDownloadUrl(url);
+      setProgress(100);
+      setStatus('done');
+      triggerDownload(url, ext);
+    } catch (err) {
+      audioEngine.stopTimelineAudio();
+      setStatus('error');
+      setErrorMsg(err instanceof Error ? err.message : 'Export failed');
+    }
+  };
+
+  const handleCancel = () => {
+    cancelledRef.current = true;
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+    audioEngine.stopTimelineAudio();
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-xl bg-[#151820] border border-white/10 shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-white/[0.08] flex items-center justify-between">
+          <h2 className="font-display text-base font-bold text-white">
+            {t(lang, 'exportTitle')}
+          </h2>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4">
+          {totalDuration <= 0.1 ? (
+            <p className="text-sm text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
+              {t(lang, 'emptyExportWarning')}
+            </p>
+          ) : status === 'idle' ? (
+            <>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                {t(lang, 'exportDesc')}
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-neutral-300 block">
+                  {t(lang, 'fileName')}
+                </label>
+                <input
+                  type="text"
+                  value={fileName}
+                  onChange={(e) => setFileName(e.target.value)}
+                  className="w-full rounded-md bg-[#100e13] border border-white/10 focus:border-[#f24957] focus:outline-none px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-neutral-300 block">
+                    {t(lang, 'resolution')}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5" dir="ltr">
+                    {(['720p', '1080p'] as const).map((res) => (
+                      <button
+                        key={res}
+                        type="button"
+                        onClick={() => setResolution(res)}
+                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer ${
+                          resolution === res
+                            ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
+                            : 'bg-[#100e13] border-white/10 text-neutral-300'
+                        }`}
+                      >
+                        {res}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-neutral-300 block">
+                    {t(lang, 'exportFps')}
+                  </label>
+                  <div className="grid grid-cols-2 gap-1.5" dir="ltr">
+                    {([30, 60] as const).map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => setFps(f)}
+                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer ${
+                          fps === f
+                            ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
+                            : 'bg-[#100e13] border-white/10 text-neutral-300'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-neutral-400 border-t border-white/[0.07] pt-3 font-mono-tabular" dir="ltr">
+                <span>{dims.width} × {dims.height}</span>
+                <span>{project.aspectRatio} · {formatTimecode(totalDuration)}</span>
+              </div>
+            </>
+          ) : status === 'rendering' ? (
+            <div className="py-6 space-y-4 text-center">
+              <Loader2 className="w-8 h-8 text-[#f24957] animate-spin mx-auto" />
+              <div className="text-sm font-semibold text-white">
+                {t(lang, 'exporting')}
+              </div>
+              <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden" dir="ltr">
+                <div
+                  className="h-full bg-[#e63946] transition-all duration-150"
+                  style={{ width: `${progress}%` }}
+                />
+              </div>
+              <div className="font-mono-tabular text-xs text-neutral-300">
+                {progress}%
+              </div>
+            </div>
+          ) : status === 'done' ? (
+            <div className="py-4 space-y-4 text-center">
+              <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto" />
+              <div className="text-sm font-semibold text-white">
+                {t(lang, 'exportDone')}
+              </div>
+              {downloadUrl && (
+                <video
+                  src={downloadUrl}
+                  controls
+                  className="w-full max-h-48 rounded-lg bg-black border border-white/10 mx-auto"
+                />
+              )}
+              {downloadUrl && (
+                <button
+                  type="button"
+                  onClick={() => triggerDownload(downloadUrl, downloadExt)}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'downloadAgain')}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="py-4 space-y-2 text-center">
+              <p className="text-sm text-rose-400">{errorMsg}</p>
+            </div>
+          )}
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-white/[0.08] bg-[#110f14] flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="px-3.5 py-2 rounded-md text-xs font-medium text-neutral-300 hover:bg-white/[0.07] cursor-pointer"
+          >
+            {status === 'done' ? t(lang, 'close') : t(lang, 'cancel')}
+          </button>
+          {status === 'idle' && totalDuration > 0.1 && (
+            <button
+              type="button"
+              onClick={() => void handleStartExport()}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t(lang, 'startExport')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

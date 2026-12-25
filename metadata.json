@@ -1,0 +1,6 @@
+{
+  "name": "Qass Studio — محرّر الفيديو",
+  "description": "استوديو احترافي لتعديل ومونتاج الفيديوهات مباشرة من المتصفح مع مسارات متعددة، فلاتر لونية، نصوص متحركة، صوتيات، وتصدير حقيقي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

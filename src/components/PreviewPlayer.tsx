@@ -1,0 +1,318 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Maximize2,
+  Pause,
+  Play,
+  SkipBack,
+  StepBack,
+  StepForward,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
+import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
+import { t } from '../i18n/translations';
+import { AspectRatio, EditorProject, Language, TimelineClip } from '../types/editor';
+
+interface PreviewPlayerProps {
+  project: EditorProject;
+  lang: Language;
+  currentTime: number;
+  totalDuration: number;
+  isPlaying: boolean;
+  isMuted: boolean;
+  selectedClipId: string | null;
+  mediaCache: MediaCache;
+  mediaVersion: number;
+  onTogglePlay: () => void;
+  onSeek: (time: number) => void;
+  onToggleMute: () => void;
+  onChangeAspectRatio: (ar: AspectRatio) => void;
+  onChangeProjectName: (name: string) => void;
+  onSelectClip: (clipId: string | null) => void;
+  onUpdateClipPosition: (clipId: string, x: number, y: number, commit?: boolean) => void;
+}
+
+const ASPECT_RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:5'];
+
+export function PreviewPlayer({
+  project,
+  lang,
+  currentTime,
+  totalDuration,
+  isPlaying,
+  isMuted,
+  selectedClipId,
+  mediaCache,
+  mediaVersion,
+  onTogglePlay,
+  onSeek,
+  onToggleMute,
+  onChangeAspectRatio,
+  onChangeProjectName,
+  onSelectClip,
+  onUpdateClipPosition,
+}: PreviewPlayerProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [dragState, setDragState] = useState<{
+    clipId: string;
+    startClientX: number;
+    startClientY: number;
+    origX: number;
+    origY: number;
+    snapX: boolean;
+    snapY: boolean;
+  } | null>(null);
+
+  const dims = getCanvasDimensions(project.aspectRatio, 'preview');
+
+  // Render frame whenever time, project, selection, or media loads
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    renderFrameToCanvas(ctx, project, currentTime, dims.width, dims.height, mediaCache, {
+      selectedClipId,
+      showGuides: Boolean(dragState),
+      snapGuideX: dragState?.snapX,
+      snapGuideY: dragState?.snapY,
+    });
+  }, [project, currentTime, dims.width, dims.height, mediaCache, mediaVersion, selectedClipId, dragState]);
+
+  const findHitOverlay = (normX: number, normY: number): TimelineClip | null => {
+    const activeOverlays = project.clips
+      .filter(
+        (c) =>
+          c.track === 'overlay' &&
+          !project.tracks.overlay.hidden &&
+          !project.tracks.overlay.locked &&
+          currentTime >= c.start &&
+          currentTime < c.start + c.duration
+      )
+      .reverse();
+
+    for (const clip of activeOverlays) {
+      const dx = Math.abs(normX - clip.x);
+      const dy = Math.abs(normY - clip.y);
+      if (dx < 0.24 * Math.max(0.7, clip.scale) && dy < 0.14 * Math.max(0.7, clip.scale)) {
+        return clip;
+      }
+    }
+    return null;
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const normX = (e.clientX - rect.left) / rect.width;
+    const normY = (e.clientY - rect.top) / rect.height;
+
+    const hit = findHitOverlay(normX, normY);
+    if (hit) {
+      onSelectClip(hit.id);
+      canvas.setPointerCapture(e.pointerId);
+      setDragState({
+        clipId: hit.id,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        origX: hit.x,
+        origY: hit.y,
+        snapX: false,
+        snapY: false,
+      });
+    }
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragState || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const deltaX = (e.clientX - dragState.startClientX) / rect.width;
+    const deltaY = (e.clientY - dragState.startClientY) / rect.height;
+
+    let nextX = Math.max(0.05, Math.min(0.95, dragState.origX + deltaX));
+    let nextY = Math.max(0.05, Math.min(0.95, dragState.origY + deltaY));
+
+    let snapX = false;
+    let snapY = false;
+    if (Math.abs(nextX - 0.5) < 0.025) {
+      nextX = 0.5;
+      snapX = true;
+    }
+    if (Math.abs(nextY - 0.5) < 0.025) {
+      nextY = 0.5;
+      snapY = true;
+    }
+
+    setDragState((prev) => (prev ? { ...prev, snapX, snapY } : null));
+    onUpdateClipPosition(dragState.clipId, nextX, nextY, false);
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!dragState) return;
+    const clip = project.clips.find((c) => c.id === dragState.clipId);
+    if (clip) {
+      onUpdateClipPosition(clip.id, clip.x, clip.y, true);
+    }
+    setDragState(null);
+    if (canvasRef.current?.hasPointerCapture(e.pointerId)) {
+      canvasRef.current.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  const handleFullscreen = () => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen();
+    } else if (el.requestFullscreen) {
+      void el.requestFullscreen();
+    }
+  };
+
+  const stepSeconds = 1 / project.fps;
+  const hasVisualClips = project.clips.some((c) => c.track === 'video' || c.track === 'overlay');
+
+  return (
+    <section className="flex-1 min-w-0 flex flex-col bg-[#0d0e11] select-none overflow-hidden">
+      {/* Compact studio monitor sub-header: project title + aspect ratio switcher */}
+      <div className="h-10 shrink-0 px-4 border-b border-white/[0.06] flex items-center justify-between gap-4 bg-[#101217]">
+        <input
+          type="text"
+          value={project.name}
+          onChange={(e) => onChangeProjectName(e.target.value)}
+          aria-label={t(lang, 'untitledProject')}
+          className="bg-transparent text-sm font-semibold text-neutral-100 hover:bg-white/[0.04] focus:bg-white/[0.06] focus:outline-none rounded px-2 py-1 max-w-[240px] truncate transition-colors"
+        />
+
+        <div className="flex items-center gap-1 p-0.5 bg-[#171a21] rounded-md border border-white/[0.06]" dir="ltr">
+          {ASPECT_RATIOS.map((ar) => (
+            <button
+              key={ar}
+              type="button"
+              onClick={() => onChangeAspectRatio(ar)}
+              className={`px-2 py-0.5 text-[11px] font-mono-tabular rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                project.aspectRatio === ar
+                  ? 'bg-[#2a2026] text-[#f24957] font-semibold'
+                  : 'text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              {ar}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Canvas stage */}
+      <div
+        ref={stageRef}
+        className="flex-1 min-h-0 flex items-center justify-center p-4 relative overflow-hidden bg-[#0a0b0e]"
+      >
+        <div
+          className="relative flex items-center justify-center shadow-2xl ring-1 ring-white/10 bg-black overflow-hidden"
+          style={{
+            aspectRatio: `${dims.width} / ${dims.height}`,
+            maxWidth: '100%',
+            maxHeight: '100%',
+            height: project.aspectRatio === '16:9' ? 'auto' : '100%',
+            width: project.aspectRatio === '16:9' ? '100%' : 'auto',
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            width={dims.width}
+            height={dims.height}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            className={`w-full h-full block ${dragState ? 'cursor-grabbing' : 'cursor-default'}`}
+          />
+
+          {!hasVisualClips && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 pointer-events-none">
+              <p className="text-sm text-neutral-400 max-w-xs leading-relaxed">
+                {t(lang, 'emptyCanvas')}
+              </p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Transport control bar */}
+      <div
+        className="h-11 shrink-0 px-4 border-t border-white/[0.06] bg-[#12141a] flex items-center justify-between gap-4"
+        dir="ltr"
+      >
+        {/* Timecode readout */}
+        <div className="flex items-center gap-1.5 font-mono-tabular text-xs min-w-[140px]">
+          <span className="text-[#f24957] font-semibold">{formatTimecode(currentTime)}</span>
+          <span className="text-neutral-600">/</span>
+          <span className="text-neutral-400">{formatTimecode(totalDuration)}</span>
+        </div>
+
+        {/* Center playback controls */}
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => onSeek(0)}
+            title={t(lang, 'toStart')}
+            className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onSeek(Math.max(0, currentTime - stepSeconds))}
+            title={t(lang, 'prevFrame')}
+            className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            <StepBack className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            title={isPlaying ? t(lang, 'pause') : t(lang, 'play')}
+            className="w-9 h-9 mx-1 rounded-full flex items-center justify-center bg-white text-[#0c0b0e] hover:bg-[#d92b3a] hover:text-white transition-colors cursor-pointer"
+          >
+            {isPlaying ? (
+              <Pause className="w-4 h-4 fill-current" />
+            ) : (
+              <Play className="w-4 h-4 fill-current ml-0.5" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => onSeek(Math.min(Math.max(totalDuration, 0.1), currentTime + stepSeconds))}
+            title={t(lang, 'nextFrame')}
+            className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            <StepForward className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {/* Right monitor utilities */}
+        <div className="flex items-center gap-1 min-w-[140px] justify-end">
+          <button
+            type="button"
+            onClick={onToggleMute}
+            title={isMuted ? t(lang, 'unmutePreview') : t(lang, 'mutePreview')}
+            className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={handleFullscreen}
+            title={t(lang, 'fullscreen')}
+            className="w-8 h-8 rounded-md flex items-center justify-center text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
