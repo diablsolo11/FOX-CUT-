@@ -153,7 +153,7 @@ function extractTextFromInteraction(interaction: {
 
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '30mb' }));
+  app.use(express.json({ limit: '36mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -182,14 +182,14 @@ async function createApp() {
       if (typeof audioBase64 !== 'string' || audioBase64.length < 64) {
         return res.status(400).json({ error: 'Invalid or empty media payload.' });
       }
-      if (audioBase64.length > 26 * 1024 * 1024) {
+      if (audioBase64.length > 34 * 1024 * 1024) {
         return res.status(413).json({ error: 'Media clip is too large for single-pass transcription.' });
       }
 
-      const normalizedMime =
-        typeof mimeType === 'string' && ALLOWED_MEDIA_MIMES.has(mimeType.toLowerCase())
-          ? mimeType.toLowerCase()
-          : 'audio/wav';
+      // Strip codec suffixes such as "audio/webm;codecs=opus" before validation
+      const baseMime =
+        typeof mimeType === 'string' ? mimeType.split(';')[0].trim().toLowerCase() : 'audio/wav';
+      const normalizedMime = ALLOWED_MEDIA_MIMES.has(baseMime) ? baseMime : 'audio/wav';
       const isVideoInput = normalizedMime.startsWith('video/');
       const safeLang = typeof language === 'string' ? language : 'auto';
       const safeDuration =
@@ -201,13 +201,12 @@ async function createApp() {
       let transcript = '';
       let segments: CaptionSegmentResult[] = [];
 
-      // Stage 1: Gemini Helium multimodal transcription with exact JSON subtitle timestamps
-      // Works reliably on BOTH audio/wav AND raw video/mp4, even with background music or noise
+      // Tier 1: Gemini Helium multimodal transcription with exact JSON subtitle timestamps
       try {
         const prompt = [
-          'Listen VERY carefully to the entire audio track and transcribe EVERY spoken word, voiceover, dialogue, or vocal phrase into short video subtitle segments (3 to 6 words per segment).',
+          'Listen VERY carefully to the entire audio track and transcribe EVERY spoken word, voiceover, dialogue, or vocal phrase into short dynamic video subtitle segments (2 to 5 words per segment).',
           langHint,
-          'Even if there is background music, sound effects, quiet speech, or fast talking, transcribe all audible speech accurately with exact start and end timestamps in seconds.',
+          'Even if the voice is quiet, fast, emotional, or has background music or room noise, transcribe all audible human speech accurately with exact start and end timestamps in seconds.',
           'Do NOT translate unless spoken in that language. Return JSON matching the schema.',
         ].join(' ');
 
@@ -252,11 +251,16 @@ async function createApp() {
           })
         );
 
-        const rawJson = extractTextFromInteraction(heliumInteraction)
+        let rawJson = extractTextFromInteraction(heliumInteraction)
           .replace(/^```json\s*/i, '')
           .replace(/^```\s*/i, '')
           .replace(/\s*```$/i, '')
           .trim();
+
+        const jsonMatch = rawJson.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          rawJson = jsonMatch[0];
+        }
 
         if (rawJson) {
           const parsed = JSON.parse(rawJson) as {
@@ -273,32 +277,63 @@ async function createApp() {
           }
         }
       } catch (stage1Err) {
-        console.warn('[/api/transcribe-video] Stage 1 fallback triggered:', stage1Err);
+        console.warn('[/api/transcribe-video] Tier 1 fallback triggered:', stage1Err);
       }
 
-      // Stage 2: Dedicated Gemini 3.5 Transcribe ASR fallback if Stage 1 returned empty on audio
+      // Tier 2: Dedicated Gemini 3.5 Transcribe ASR fallback for audio inputs
       if (!transcript && segments.length === 0 && !isVideoInput) {
-        const asrInteraction = await runWithRetry(() =>
-          audioAi.interactions.create({
-            model: 'gemini-3.5-transcribe',
-            input: [
-              {
-                type: 'audio',
-                data: audioBase64,
-                mime_type: normalizedMime,
-              },
-              {
-                type: 'text',
-                text: `Transcribe all speech in this audio accurately. ${langHint}`,
-              },
-            ],
-            store: false,
-          })
-        );
+        try {
+          const asrInteraction = await runWithRetry(() =>
+            audioAi.interactions.create({
+              model: 'gemini-3.5-transcribe',
+              input: [
+                {
+                  type: 'audio',
+                  data: audioBase64,
+                  mime_type: normalizedMime,
+                },
+                {
+                  type: 'text',
+                  text: `Transcribe every spoken word in this audio accurately. ${langHint}`,
+                },
+              ],
+              store: false,
+            })
+          );
 
-        transcript = extractTextFromInteraction(asrInteraction)
-          .replace(/\s+/g, ' ')
-          .trim();
+          transcript = extractTextFromInteraction(asrInteraction)
+            .replace(/\s+/g, ' ')
+            .trim();
+        } catch (stage2Err) {
+          console.warn('[/api/transcribe-video] Tier 2 fallback triggered:', stage2Err);
+        }
+      }
+
+      // Tier 3: Plain-text Gemini Helium fallback (no JSON constraint) for raw videos or very noisy/quiet speech
+      if (!transcript && segments.length === 0) {
+        try {
+          const plainInteraction = await runWithRetry(() =>
+            ai.interactions.create({
+              model: 'gemini-helium',
+              input: [
+                isVideoInput
+                  ? { type: 'video', data: audioBase64, mime_type: normalizedMime }
+                  : { type: 'audio', data: audioBase64, mime_type: normalizedMime },
+                {
+                  type: 'text',
+                  text: `Write down ONLY the exact spoken words heard in this recording, with no explanations or notes. ${langHint}`,
+                },
+              ],
+              generation_config: { thinking_level: 'low' },
+              store: false,
+            })
+          );
+          transcript = extractTextFromInteraction(plainInteraction)
+            .replace(/\s+/g, ' ')
+            .trim();
+        } catch (stage3Err) {
+          console.warn('[/api/transcribe-video] Tier 3 failed:', stage3Err);
+        }
       }
 
       return res.json({

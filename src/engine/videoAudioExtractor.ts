@@ -17,7 +17,7 @@ export interface TimedCaptionChunk {
 }
 
 const MAX_TRANSCRIBE_SECONDS = 180;
-const MAX_RAW_FALLBACK_BYTES = 16 * 1024 * 1024; // 16 MB raw video/audio direct upload fallback
+const MAX_RAW_FALLBACK_BYTES = 22 * 1024 * 1024; // 22 MB raw video/audio direct upload fallback
 
 function writeAscii(view: DataView, offset: number, str: string) {
   for (let i = 0; i < str.length; i++) {
@@ -244,16 +244,13 @@ async function decodeAndPrepareAudio(
   const targetSampleRate = timelineDur > 90 ? 12000 : 16000;
 
   // Phase-safe mono downmix into a fresh 1-channel buffer before resampling
-  const monoSource = downmixToMono(decoded);
-  const monoBuffer = new AudioBuffer({
-    length: monoSource.length,
-    numberOfChannels: 1,
-    sampleRate: decoded.sampleRate,
-  });
-  monoBuffer.getChannelData(0).set(monoSource);
-
+  // Use offline.createBuffer (works on all iOS Safari & Android WebViews, unlike new AudioBuffer)
   const targetFrames = Math.max(1600, Math.ceil(timelineDur * targetSampleRate));
   const offline = new OfflineAudioContext(1, targetFrames, targetSampleRate);
+
+  const monoSource = downmixToMono(decoded);
+  const monoBuffer = offline.createBuffer(1, monoSource.length, decoded.sampleRate);
+  monoBuffer.getChannelData(0).set(monoSource);
 
   const srcNode = offline.createBufferSource();
   srcNode.buffer = monoBuffer;
@@ -347,6 +344,54 @@ export async function extractAudioFromMediaUrl(
 export async function extractAudioFromFile(file: File): Promise<ExtractedVideoAudio> {
   const arrayBuffer = await file.arrayBuffer();
   return decodeAndPrepareAudio(arrayBuffer, guessMediaMime(file.type, file.name));
+}
+
+/**
+ * Extract and normalize audio from a recorded Blob (e.g. MediaRecorder voice recording).
+ */
+export async function extractAudioFromBlob(
+  blob: Blob,
+  options?: { duration?: number }
+): Promise<ExtractedVideoAudio> {
+  const arrayBuffer = await blob.arrayBuffer();
+  const mime = guessMediaMime(blob.type || 'audio/webm');
+  return decodeAndPrepareAudio(arrayBuffer, mime, options);
+}
+
+/**
+ * Normalize and encode raw mono Float32 PCM captured from microphone directly into 16kHz WAV.
+ */
+export function encodePcmToAudioPayload(
+  pcmSamples: Float32Array,
+  sampleRate: number
+): ExtractedVideoAudio {
+  const durationSec = Math.max(0.25, pcmSamples.length / Math.max(8000, sampleRate));
+  let peak = 0;
+  let sumSq = 0;
+  for (let i = 0; i < pcmSamples.length; i++) {
+    const a = Math.abs(pcmSamples[i]);
+    if (a > peak) peak = a;
+    sumSq += pcmSamples[i] * pcmSamples[i];
+  }
+  const rms = Math.sqrt(sumSq / Math.max(1, pcmSamples.length));
+  if (peak < 0.0001) {
+    throw new Error('SILENT_AUDIO');
+  }
+  const normalized = new Float32Array(pcmSamples.length);
+  const rmsTargetGain = rms > 0 ? 0.16 / rms : 1;
+  const peakSafeGain = 0.92 / peak;
+  const gain = Math.max(1, Math.min(28, Math.max(peakSafeGain, Math.min(rmsTargetGain, peakSafeGain * 2.5))));
+  for (let i = 0; i < pcmSamples.length; i++) {
+    normalized[i] = Math.tanh(pcmSamples[i] * gain);
+  }
+  const speechRegions = detectSpeechRegions(normalized, sampleRate);
+  const wavBytes = encodeMono16BitWav(normalized, sampleRate);
+  return {
+    audioBase64: uint8ToBase64(wavBytes),
+    mimeType: 'audio/wav',
+    durationSec: Number(durationSec.toFixed(2)),
+    speechRegions,
+  };
 }
 
 /**

@@ -73,6 +73,7 @@ interface MobileBottomSheetProps {
   project: EditorProject;
   uploadedAssets: MediaAsset[];
   selectedClip: TimelineClip | null;
+  currentTime: number;
   onClose: () => void;
   onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean, targetTrack?: 'video' | 'pip') => void;
   onAddRecordedAudio: (blob: Blob) => void;
@@ -141,6 +142,7 @@ export function MobileBottomSheet({
   project,
   uploadedAssets,
   selectedClip,
+  currentTime,
   onClose,
   onImportFiles,
   onAddRecordedAudio,
@@ -669,7 +671,9 @@ export function MobileBottomSheet({
               lang={lang}
               clips={project.clips}
               selectedClip={selectedClip}
+              currentTime={currentTime}
               compact
+              onAddRecordedAudio={onAddRecordedAudio}
               onAddCaptions={(segments, style) => {
                 onAddCaptions(segments, style);
                 onClose();

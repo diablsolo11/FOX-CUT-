@@ -490,7 +490,6 @@ function drawTextOverlay(
   }
 
   const fontSizePx = Math.max(16, (tp.fontSize / 1080) * height);
-  const lines = visibleText.split('\n');
   const lineHeight = fontSizePx * 1.32;
 
   ctx.save();
@@ -502,6 +501,28 @@ function drawTextOverlay(
   ctx.font = `${tp.fontWeight} ${fontSizePx}px "${tp.fontFamily}", "Cairo", "IBM Plex Sans Arabic", sans-serif`;
   ctx.textAlign = tp.align;
   ctx.textBaseline = 'middle';
+
+  // Auto-wrap long caption lines so text never overflows vertical 9:16 video edges
+  const maxWrapWidth = (width * 0.86) / Math.max(0.25, clip.scale || 1);
+  const lines: string[] = [];
+  for (const rawLine of visibleText.split('\n')) {
+    if (ctx.measureText(rawLine).width <= maxWrapWidth || !rawLine.includes(' ')) {
+      lines.push(rawLine);
+      continue;
+    }
+    const words = rawLine.split(' ');
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (current && ctx.measureText(candidate).width > maxWrapWidth) {
+        lines.push(current);
+        current = word;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) lines.push(current);
+  }
 
   let maxLineWidth = 0;
   lines.forEach((line) => {

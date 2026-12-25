@@ -45,6 +45,7 @@ interface LeftSidebarProps {
   uploadedAssets: MediaAsset[];
   projectClips: TimelineClip[];
   selectedClip: TimelineClip | null;
+  currentTime: number;
   onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean, targetTrack?: 'video' | 'pip') => void;
   onAddRecordedAudio: (blob: Blob) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
@@ -64,6 +65,7 @@ export function LeftSidebar({
   uploadedAssets,
   projectClips,
   selectedClip,
+  currentTime,
   onImportFiles,
   onAddRecordedAudio,
   onAddMediaToTimeline,
@@ -587,7 +589,9 @@ export function LeftSidebar({
             lang={lang}
             clips={projectClips}
             selectedClip={selectedClip}
+            currentTime={currentTime}
             onAddCaptions={onAddCaptions}
+            onAddRecordedAudio={onAddRecordedAudio}
           />
         )}
 

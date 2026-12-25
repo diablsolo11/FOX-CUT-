@@ -755,6 +755,7 @@ export function MobileStudio({
         project={project}
         uploadedAssets={uploadedAssets}
         selectedClip={selectedClip}
+        currentTime={currentTime}
         onClose={() => setActiveSheet(null)}
         onImportFiles={(files, autoAdd, track) => onImportFiles(files, autoAdd, track, targetLane)}
         onAddRecordedAudio={(blob) => onAddRecordedAudio(blob, targetLane)}

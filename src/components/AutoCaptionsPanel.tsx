@@ -6,10 +6,10 @@ import {
   Languages,
   Loader2,
   Mic,
-  MicOff,
   Music,
   Plus,
   Sparkles,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -17,6 +17,8 @@ import { formatShortTime } from '../engine/mediaUtils';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import {
   alignTranscriptToSpeechRegions,
+  encodePcmToAudioPayload,
+  extractAudioFromBlob,
   extractAudioFromFile,
   extractAudioFromMediaUrl,
 } from '../engine/videoAudioExtractor';
@@ -31,33 +33,13 @@ export interface CaptionSegment {
   start?: number;
 }
 
-interface SpeechRecognitionEventLike {
-  resultIndex: number;
-  results: {
-    length: number;
-    [index: number]: {
-      isFinal: boolean;
-      [altIndex: number]: { transcript: string };
-    };
-  };
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  continuous: boolean;
-  interimResults: boolean;
-  onresult: ((e: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((e: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
 interface AutoCaptionsPanelProps {
   lang: Language;
   clips?: TimelineClip[];
   selectedClip?: TimelineClip | null;
+  currentTime?: number;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
+  onAddRecordedAudio?: (blob: Blob) => void;
   compact?: boolean;
 }
 
@@ -70,7 +52,7 @@ const SPEECH_LANGS = [
   { code: 'fr-FR', labelAr: 'Français', labelEn: 'Français' },
 ];
 
-function splitTranscriptIntoCaptions(rawText: string): CaptionSegment[] {
+function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): CaptionSegment[] {
   const cleaned = rawText.replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
 
@@ -80,31 +62,46 @@ function splitTranscriptIntoCaptions(rawText: string): CaptionSegment[] {
     .filter(Boolean);
 
   const segments: CaptionSegment[] = [];
+  let cursor = baseStart ?? 0;
   for (const sentence of sentences) {
     const words = sentence.split(' ').filter(Boolean);
-    const maxWords = 5;
+    const maxWords = 4;
     for (let i = 0; i < words.length; i += maxWords) {
       const chunk = words.slice(i, i + maxWords).join(' ');
       const wordCount = Math.min(maxWords, words.length - i);
-      const duration = Number(Math.max(1.4, Math.min(4.2, wordCount * 0.55 + 0.6)).toFixed(2));
-      segments.push({ text: chunk, duration });
+      const duration = Number(Math.max(1.2, Math.min(3.8, wordCount * 0.52 + 0.55)).toFixed(2));
+      segments.push(
+        baseStart !== undefined
+          ? { text: chunk, start: Number(cursor.toFixed(2)), duration }
+          : { text: chunk, duration }
+      );
+      cursor += duration + 0.06;
     }
   }
   return segments;
+}
+
+function pickSupportedRecorderMime(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
 }
 
 export function AutoCaptionsPanel({
   lang,
   clips = [],
   selectedClip = null,
+  currentTime = 0,
   onAddCaptions,
+  onAddRecordedAudio,
   compact = false,
 }: AutoCaptionsPanelProps) {
-  const [mode, setMode] = useState<'video' | 'mic'>('video');
-  const [speechLang, setSpeechLang] = useState<string>('auto');
-  const [captionStyle, setCaptionStyle] = useState<CaptionStyleId>('reels');
-
-  // Video-to-Text state
   const transcribableClips = useMemo(
     () =>
       clips.filter(
@@ -115,19 +112,44 @@ export function AutoCaptionsPanel({
     [clips]
   );
 
+  const [mode, setMode] = useState<'video' | 'mic'>(() =>
+    transcribableClips.length > 0 ? 'video' : 'mic'
+  );
+  const [speechLang, setSpeechLang] = useState<string>('auto');
+  const [captionStyle, setCaptionStyle] = useState<CaptionStyleId>('reels');
+  const [autoApply, setAutoApply] = useState<boolean>(true);
+  const [includeMicAudio, setIncludeMicAudio] = useState<boolean>(true);
+
+  // Shared transcription state
   const [targetClipId, setTargetClipId] = useState<string>('');
-  const [videoPhase, setVideoPhase] = useState<'idle' | 'extracting' | 'transcribing'>('idle');
-  const [videoSegments, setVideoSegments] = useState<CaptionSegment[]>([]);
+  const [phase, setPhase] = useState<'idle' | 'extracting' | 'transcribing'>('idle');
+  const [captionSegments, setCaptionSegments] = useState<CaptionSegment[]>([]);
+  const [manualText, setManualText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const directFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Sync default selected video/audio clip automatically
+  // Real microphone recorder state (works in iframes, Android WebView, iOS Safari, Desktop Chrome/FF)
+  const [isRecordingMic, setIsRecordingMic] = useState(false);
+  const [micSeconds, setMicSeconds] = useState(0);
+  const [micLevels, setMicLevels] = useState<number[]>(() => Array(12).fill(0.12));
+  const [pendingVoiceBlob, setPendingVoiceBlob] = useState<Blob | null>(null);
+
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaChunksRef = useRef<Blob[]>([]);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const pcmChunksRef = useRef<Float32Array[]>([]);
+  const pcmSampleRateRef = useRef<number>(16000);
+  const levelRafRef = useRef<number>(0);
+  const timerIntervalRef = useRef<number>(0);
+  const recordStartTimeRef = useRef<number>(0);
+  const recordTimelineAnchorRef = useRef<number>(0);
+
+  // Keep default target video/audio clip synced
   useEffect(() => {
-    if (
-      selectedClip &&
-      transcribableClips.some((c) => c.id === selectedClip.id)
-    ) {
+    if (selectedClip && transcribableClips.some((c) => c.id === selectedClip.id)) {
       setTargetClipId(selectedClip.id);
       return;
     }
@@ -137,118 +159,49 @@ export function AutoCaptionsPanel({
     }
   }, [selectedClip, transcribableClips, targetClipId]);
 
-  // Live Microphone Speech-to-Text state
-  const [transcript, setTranscript] = useState('');
-  const [interimText, setInterimText] = useState('');
-  const [isListening, setIsListening] = useState(false);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
-  const shouldRestartRef = useRef(false);
-
-  const SpeechRecognitionCtor =
-    typeof window !== 'undefined'
-      ? (window as unknown as {
-          SpeechRecognition?: new () => SpeechRecognitionLike;
-          webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-        }).SpeechRecognition ||
-        (window as unknown as {
-          webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-        }).webkitSpeechRecognition
-      : undefined;
+  const cleanupMicResources = () => {
+    if (levelRafRef.current) {
+      cancelAnimationFrame(levelRafRef.current);
+      levelRafRef.current = 0;
+    }
+    if (timerIntervalRef.current) {
+      window.clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = 0;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      mediaStreamRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    analyserRef.current = null;
+    setMicLevels(Array(12).fill(0.12));
+  };
 
   useEffect(() => {
     return () => {
-      shouldRestartRef.current = false;
       try {
-        recognitionRef.current?.stop();
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          mediaRecorderRef.current.stop();
+        }
       } catch {
         // ignore
       }
+      cleanupMicResources();
     };
   }, []);
-
-  const stopListening = () => {
-    shouldRestartRef.current = false;
-    setIsListening(false);
-    setInterimText('');
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // ignore
-    }
-  };
-
-  const startListening = async () => {
-    if (!SpeechRecognitionCtor) {
-      setErrorMsg(t(lang, 'captionsNoSpeechSupport'));
-      return;
-    }
-
-    setErrorMsg('');
-    setStatusMsg('');
-    await requestMicrophonePermission();
-
-    const recognition = new SpeechRecognitionCtor();
-    recognition.lang = speechLang === 'auto' ? (lang === 'ar' ? 'ar-DZ' : 'en-US') : speechLang;
-    recognition.continuous = true;
-    recognition.interimResults = true;
-
-    recognition.onresult = (event) => {
-      let finalChunk = '';
-      let interimChunk = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const res = event.results[i];
-        const text = res[0]?.transcript || '';
-        if (res.isFinal) {
-          finalChunk += text + ' ';
-        } else {
-          interimChunk += text;
-        }
-      }
-      if (finalChunk.trim()) {
-        setTranscript((prev) => (prev ? `${prev.trim()} ${finalChunk.trim()}` : finalChunk.trim()));
-      }
-      setInterimText(interimChunk);
-    };
-
-    recognition.onerror = (ev) => {
-      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
-        shouldRestartRef.current = false;
-        setIsListening(false);
-        setErrorMsg(t(lang, 'captionsNoSpeechSupport'));
-      }
-    };
-
-    recognition.onend = () => {
-      if (shouldRestartRef.current) {
-        try {
-          recognition.start();
-        } catch {
-          setIsListening(false);
-        }
-      } else {
-        setIsListening(false);
-      }
-    };
-
-    recognitionRef.current = recognition;
-    shouldRestartRef.current = true;
-    setIsListening(true);
-    try {
-      recognition.start();
-    } catch {
-      shouldRestartRef.current = false;
-      setIsListening(false);
-    }
-  };
 
   const runServerTranscription = async (
     audioBase64: string,
     mimeType: string,
     durationSec: number,
     speechRegions: { start: number; end: number }[],
-    timelineOffsetStart: number
+    timelineOffsetStart: number,
+    voiceBlobToAttach?: Blob | null
   ) => {
-    setVideoPhase('transcribing');
+    setPhase('transcribing');
     const resp = await fetch('/api/transcribe-video', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -277,7 +230,7 @@ export function AutoCaptionsPanel({
         .map((s) => ({
           text: s.text.trim(),
           start: Number((timelineOffsetStart + Math.max(0, s.start)).toFixed(2)),
-          duration: Number(Math.max(0.6, Math.min(6, s.end - s.start)).toFixed(2)),
+          duration: Number(Math.max(0.65, Math.min(5.5, s.end - s.start)).toFixed(2)),
         }));
     } else if (data.transcript && data.transcript.trim()) {
       finalSegments = alignTranscriptToSpeechRegions(
@@ -285,18 +238,27 @@ export function AutoCaptionsPanel({
         speechRegions,
         durationSec,
         timelineOffsetStart,
-        5
+        4
       );
     }
 
     if (finalSegments.length === 0) {
       setErrorMsg(t(lang, 'captionsNoSpeechFound'));
-      setVideoSegments([]);
+      setCaptionSegments([]);
       return;
     }
 
-    setVideoSegments(finalSegments);
-    setTranscript(finalSegments.map((s) => s.text).join(' '));
+    setCaptionSegments(finalSegments);
+    setManualText(finalSegments.map((s) => s.text).join(' '));
+
+    if (autoApply) {
+      if (voiceBlobToAttach && includeMicAudio && onAddRecordedAudio) {
+        onAddRecordedAudio(voiceBlobToAttach);
+        setPendingVoiceBlob(null);
+      }
+      onAddCaptions(finalSegments, captionStyle);
+      setStatusMsg(t(lang, 'captionsAddedSuccess'));
+    }
   };
 
   const handleTranscribeTimelineClip = async () => {
@@ -305,7 +267,7 @@ export function AutoCaptionsPanel({
 
     setErrorMsg('');
     setStatusMsg('');
-    setVideoPhase('extracting');
+    setPhase('extracting');
 
     try {
       const extracted = await extractAudioFromMediaUrl(clip.src, {
@@ -331,7 +293,7 @@ export function AutoCaptionsPanel({
         setErrorMsg(t(lang, 'captionsTranscribeError'));
       }
     } finally {
-      setVideoPhase('idle');
+      setPhase('idle');
     }
   };
 
@@ -339,7 +301,7 @@ export function AutoCaptionsPanel({
     if (!file) return;
     setErrorMsg('');
     setStatusMsg('');
-    setVideoPhase('extracting');
+    setPhase('extracting');
 
     try {
       const extracted = await extractAudioFromFile(file);
@@ -360,37 +322,228 @@ export function AutoCaptionsPanel({
         setErrorMsg(t(lang, 'captionsTranscribeError'));
       }
     } finally {
-      setVideoPhase('idle');
+      setPhase('idle');
     }
   };
 
-  const handleUpdateVideoSegmentText = (idx: number, text: string) => {
-    setVideoSegments((prev) => prev.map((seg, i) => (i === idx ? { ...seg, text } : seg)));
+  const startMicRecording = async () => {
+    setErrorMsg('');
+    setStatusMsg('');
+    setPendingVoiceBlob(null);
+    await requestMicrophonePermission();
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setErrorMsg(t(lang, 'captionsNoSpeechSupport'));
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      mediaStreamRef.current = stream;
+      mediaChunksRef.current = [];
+      pcmChunksRef.current = [];
+      recordStartTimeRef.current = performance.now();
+      recordTimelineAnchorRef.current = Number(currentTime.toFixed(2));
+      setMicSeconds(0);
+
+      // Live audio visualizer + parallel PCM capture backup (guarantees audio even if MediaRecorder fails)
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const audioCtx = new AudioCtx();
+      audioCtxRef.current = audioCtx;
+      pcmSampleRateRef.current = audioCtx.sampleRate;
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+      analyserRef.current = analyser;
+
+      // Capture raw mono PCM silently in parallel as a zero-failure backup
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      const muteGain = audioCtx.createGain();
+      muteGain.gain.value = 0;
+      processor.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        pcmChunksRef.current.push(new Float32Array(input));
+      };
+      source.connect(processor);
+      processor.connect(muteGain);
+      muteGain.connect(audioCtx.destination);
+
+      // Start MediaRecorder if supported
+      if (typeof MediaRecorder !== 'undefined') {
+        const mime = pickSupportedRecorderMime();
+        const recorder = mime
+          ? new MediaRecorder(stream, { mimeType: mime })
+          : new MediaRecorder(stream);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            mediaChunksRef.current.push(ev.data);
+          }
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start(250);
+      } else {
+        mediaRecorderRef.current = null;
+      }
+
+      // Live waveform meter animation
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      const tickMeter = () => {
+        if (!analyserRef.current) return;
+        analyserRef.current.getByteFrequencyData(freqData);
+        const bars: number[] = [];
+        for (let i = 0; i < 12; i++) {
+          const idx = Math.min(freqData.length - 1, Math.floor((i * freqData.length) / 14));
+          bars.push(Math.max(0.12, Math.min(1, freqData[idx] / 210)));
+        }
+        setMicLevels(bars);
+        levelRafRef.current = requestAnimationFrame(tickMeter);
+      };
+      levelRafRef.current = requestAnimationFrame(tickMeter);
+
+      timerIntervalRef.current = window.setInterval(() => {
+        const elapsed = (performance.now() - recordStartTimeRef.current) / 1000;
+        setMicSeconds(elapsed);
+      }, 150);
+
+      setIsRecordingMic(true);
+    } catch {
+      cleanupMicResources();
+      setIsRecordingMic(false);
+      setErrorMsg(t(lang, 'captionsMicPermissionError'));
+    }
   };
 
-  const handleRemoveVideoSegment = (idx: number) => {
-    setVideoSegments((prev) => prev.filter((_, i) => i !== idx));
+  const stopMicAndTranscribe = async () => {
+    if (!isRecordingMic) return;
+    setIsRecordingMic(false);
+
+    const elapsedSec = Math.max(0.2, (performance.now() - recordStartTimeRef.current) / 1000);
+    const anchorTime = recordTimelineAnchorRef.current;
+
+    // Wait for MediaRecorder to flush final audio chunk
+    let recordedBlob: Blob | null = null;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recordedBlob = await new Promise<Blob | null>((resolve) => {
+        recorder.onstop = () => {
+          const mime = recorder.mimeType || 'audio/webm';
+          const blob = new Blob(mediaChunksRef.current, { type: mime });
+          resolve(blob.size > 0 ? blob : null);
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+    }
+    mediaRecorderRef.current = null;
+
+    // Copy raw PCM backup before closing AudioContext
+    const pcmChunks = pcmChunksRef.current.slice();
+    const pcmRate = pcmSampleRateRef.current;
+    pcmChunksRef.current = [];
+    cleanupMicResources();
+
+    if (elapsedSec < 0.45) {
+      setErrorMsg(t(lang, 'captionsMicTooShort'));
+      return;
+    }
+
+    setErrorMsg('');
+    setStatusMsg('');
+    setPhase('extracting');
+
+    try {
+      let extracted;
+
+      // Prefer clean raw PCM WAV payload if captured (instant, lossless, 100% browser-safe!)
+      const totalPcmSamples = pcmChunks.reduce((sum, c) => sum + c.length, 0);
+      if (totalPcmSamples >= Math.floor(pcmRate * 0.35)) {
+        const merged = new Float32Array(totalPcmSamples);
+        let offset = 0;
+        for (const chunk of pcmChunks) {
+          merged.set(chunk, offset);
+          offset += chunk.length;
+        }
+        // Downsample to 16kHz cleanly for compact fast upload
+        const ratio = pcmRate / 16000;
+        const outLen = Math.max(1600, Math.floor(merged.length / ratio));
+        const resampled = new Float32Array(outLen);
+        for (let i = 0; i < outLen; i++) {
+          resampled[i] = merged[Math.min(merged.length - 1, Math.floor(i * ratio))];
+        }
+        extracted = encodePcmToAudioPayload(resampled, 16000);
+      } else if (recordedBlob) {
+        extracted = await extractAudioFromBlob(recordedBlob, { duration: elapsedSec });
+      } else {
+        throw new Error('SILENT_AUDIO');
+      }
+
+      if (recordedBlob) {
+        setPendingVoiceBlob(recordedBlob);
+      }
+
+      await runServerTranscription(
+        extracted.audioBase64,
+        extracted.mimeType,
+        extracted.durationSec,
+        extracted.speechRegions,
+        anchorTime,
+        recordedBlob
+      );
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      if (code === 'SILENT_AUDIO') {
+        setErrorMsg(t(lang, 'captionsSilentAudio'));
+      } else {
+        setErrorMsg(t(lang, 'captionsTranscribeError'));
+      }
+    } finally {
+      setPhase('idle');
+    }
   };
 
-  const handleApplyVideoCaptions = () => {
-    const valid = videoSegments.filter((s) => s.text.trim().length > 0);
-    if (valid.length === 0) return;
-    onAddCaptions(valid, captionStyle);
+  const handleUpdateSegmentText = (idx: number, text: string) => {
+    setCaptionSegments((prev) => prev.map((seg, i) => (i === idx ? { ...seg, text } : seg)));
+  };
+
+  const handleRemoveSegment = (idx: number) => {
+    setCaptionSegments((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  const handleApplyCaptions = () => {
+    const validTimed = captionSegments.filter((s) => s.text.trim().length > 0);
+    const finalSegments =
+      validTimed.length > 0
+        ? validTimed
+        : splitTranscriptIntoCaptions(manualText, Number(currentTime.toFixed(2)));
+    if (finalSegments.length === 0) return;
+
+    if (mode === 'mic' && pendingVoiceBlob && includeMicAudio && onAddRecordedAudio) {
+      onAddRecordedAudio(pendingVoiceBlob);
+      setPendingVoiceBlob(null);
+    }
+
+    onAddCaptions(finalSegments, captionStyle);
     setStatusMsg(t(lang, 'captionsAddedSuccess'));
   };
 
-  const handleApplyMicCaptions = () => {
-    const combined = `${transcript} ${interimText}`.trim();
-    const segments = splitTranscriptIntoCaptions(combined);
-    if (segments.length === 0) return;
-    stopListening();
-    onAddCaptions(segments, captionStyle);
-    setStatusMsg(t(lang, 'captionsAddedSuccess'));
-  };
-
-  const micPreviewCount = splitTranscriptIntoCaptions(`${transcript} ${interimText}`.trim()).length;
-  const videoValidCount = videoSegments.filter((s) => s.text.trim().length > 0).length;
-  const isBusy = videoPhase !== 'idle';
+  const validTimedCount = captionSegments.filter((s) => s.text.trim().length > 0).length;
+  const manualPreviewCount = splitTranscriptIntoCaptions(manualText).length;
+  const totalReadyCount = validTimedCount > 0 ? validTimedCount : manualPreviewCount;
+  const isBusy = phase !== 'idle';
 
   return (
     <div className="space-y-3">
@@ -403,16 +556,16 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Mode Switch: Transcribe From Video vs Live Microphone */}
+      {/* Mode Switch: From Video/Audio vs Record Your Voice */}
       <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.07]">
         <button
           type="button"
+          disabled={isRecordingMic || isBusy}
           onClick={() => {
-            stopListening();
             setMode('video');
             setErrorMsg('');
           }}
-          className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
             mode === 'video'
               ? 'bg-[#d92b3a] text-white shadow'
               : 'text-neutral-400 hover:text-white'
@@ -423,11 +576,12 @@ export function AutoCaptionsPanel({
         </button>
         <button
           type="button"
+          disabled={isRecordingMic || isBusy}
           onClick={() => {
             setMode('mic');
             setErrorMsg('');
           }}
-          className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+          className={`min-h-[38px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 ${
             mode === 'mic'
               ? 'bg-[#d92b3a] text-white shadow'
               : 'text-neutral-400 hover:text-white'
@@ -438,7 +592,7 @@ export function AutoCaptionsPanel({
         </button>
       </div>
 
-      {/* Language selector (Auto + Arabic dialects + English + French) */}
+      {/* Language selector (Auto + Algerian Darija + Arabic + English + French) */}
       <div className="space-y-1.5">
         <label className="text-[11px] font-medium text-neutral-300 flex items-center gap-1.5">
           <Languages className="w-3.5 h-3.5 text-[#f24957]" />
@@ -449,9 +603,9 @@ export function AutoCaptionsPanel({
             <button
               key={item.code}
               type="button"
-              disabled={isListening || isBusy}
+              disabled={isRecordingMic || isBusy}
               onClick={() => setSpeechLang(item.code)}
-              className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 truncate ${
+              className={`min-h-[34px] px-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 truncate ${
                 speechLang === item.code
                   ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
                   : 'bg-[#181b23] border-white/10 text-neutral-300 hover:border-white/25'
@@ -462,6 +616,49 @@ export function AutoCaptionsPanel({
           ))}
         </div>
       </div>
+
+      {/* Caption Visual Style Picker (visible BEFORE converting so auto-apply uses your chosen style!) */}
+      <div className="space-y-1.5">
+        <span className="text-[11px] font-medium text-neutral-300 block">
+          {t(lang, 'captionsStyleLabel')}
+        </span>
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              ['reels', t(lang, 'captionsStyleReels')],
+              ['cinema', t(lang, 'captionsStyleCinema')],
+              ['redfox', t(lang, 'captionsStyleRedFox')],
+            ] as [CaptionStyleId, string][]
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              disabled={isRecordingMic || isBusy}
+              onClick={() => setCaptionStyle(id)}
+              className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-medium cursor-pointer disabled:opacity-60 ${
+                captionStyle === id
+                  ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-semibold'
+                  : 'bg-[#181b23] border-white/10 text-neutral-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Auto-apply immediately onto video toggle */}
+      <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#151821] border border-white/[0.08] cursor-pointer select-none">
+        <span className="text-[11px] font-medium text-neutral-200 leading-snug">
+          {t(lang, 'captionsAutoApply')}
+        </span>
+        <input
+          type="checkbox"
+          checked={autoApply}
+          onChange={(e) => setAutoApply(e.target.checked)}
+          className="w-4 h-4 accent-[#d92b3a] rounded cursor-pointer shrink-0"
+        />
+      </label>
 
       {mode === 'video' ? (
         <div className="space-y-2.5">
@@ -509,7 +706,7 @@ export function AutoCaptionsPanel({
             )}
           </div>
 
-          {/* Primary Action: Transcribe Selected Timeline Video */}
+          {/* Primary Action: Transcribe Selected Timeline Video / Audio */}
           {transcribableClips.length > 0 && (
             <button
               type="button"
@@ -523,16 +720,16 @@ export function AutoCaptionsPanel({
                 <Sparkles className="w-4 h-4" />
               )}
               <span>
-                {videoPhase === 'extracting'
+                {phase === 'extracting'
                   ? t(lang, 'captionsExtractingAudio')
-                  : videoPhase === 'transcribing'
+                  : phase === 'transcribing'
                   ? t(lang, 'captionsTranscribing')
                   : t(lang, 'captionsExtractBtn')}
               </span>
             </button>
           )}
 
-          {/* Secondary Action: Pick a Video / Audio file directly from phone */}
+          {/* Secondary Action: Pick Video / Audio File Directly from Phone */}
           <input
             ref={directFileInputRef}
             type="file"
@@ -556,163 +753,110 @@ export function AutoCaptionsPanel({
             <Upload className="w-3.5 h-3.5 text-[#f24957]" />
             <span>{t(lang, 'captionsPickFileBtn')}</span>
           </button>
-
-          {/* Editable Timed Captions Preview List */}
-          {videoSegments.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-neutral-300">
-                  {t(lang, 'captionsTimedPreview')} ({videoValidCount})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVideoSegments([]);
-                    setStatusMsg('');
-                  }}
-                  className="text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
-                >
-                  {t(lang, 'captionsClear')}
-                </button>
-              </div>
-              <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
-                {videoSegments.map((seg, idx) => {
-                  const segStart = seg.start ?? 0;
-                  const segEnd = segStart + seg.duration;
-                  return (
-                    <div
-                      key={idx}
-                      className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#0e1015] border border-white/10"
-                    >
-                      <span
-                        dir="ltr"
-                        className="text-[9px] font-mono-tabular text-[#f24957] bg-[#d92b3a]/12 px-1.5 py-1 rounded-lg shrink-0"
-                      >
-                        {formatShortTime(segStart)}–{formatShortTime(segEnd)}
-                      </span>
-                      <input
-                        type="text"
-                        dir={/[\u0600-\u06FF]/.test(seg.text) ? 'rtl' : 'ltr'}
-                        value={seg.text}
-                        onChange={(e) => handleUpdateVideoSegmentText(idx, e.target.value)}
-                        className="flex-1 min-w-0 bg-transparent text-xs text-white focus:outline-none px-1"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveVideoSegment(idx)}
-                        className="w-6 h-6 rounded-lg text-neutral-500 hover:text-rose-400 hover:bg-rose-500/15 flex items-center justify-center shrink-0 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
       ) : (
         <div className="space-y-2.5">
-          {/* Live Speech-to-Text Mic Button */}
+          {/* Option to also attach the recorded voice clip onto the timeline */}
+          {onAddRecordedAudio && (
+            <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#151821] border border-white/[0.08] cursor-pointer select-none">
+              <span className="text-[11px] font-medium text-neutral-300 leading-snug">
+                {t(lang, 'captionsIncludeMicAudio')}
+              </span>
+              <input
+                type="checkbox"
+                checked={includeMicAudio}
+                disabled={isRecordingMic || isBusy}
+                onChange={(e) => setIncludeMicAudio(e.target.checked)}
+                className="w-4 h-4 accent-[#d92b3a] rounded cursor-pointer shrink-0"
+              />
+            </label>
+          )}
+
+          {/* Real Voice Recording -> AI Speech-to-Text Button */}
           <button
             type="button"
-            onClick={() => (isListening ? stopListening() : void startListening())}
-            className={`w-full min-h-[46px] px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] ${
-              isListening
-                ? 'bg-rose-600 text-white animate-pulse shadow-lg shadow-rose-600/25'
+            disabled={isBusy}
+            onClick={() =>
+              isRecordingMic ? void stopMicAndTranscribe() : void startMicRecording()
+            }
+            className={`w-full min-h-[50px] px-4 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.98] disabled:opacity-60 ${
+              isRecordingMic
+                ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/30 ring-2 ring-rose-400/50'
                 : 'bg-[#d92b3a] hover:bg-[#ec3a49] text-white'
             }`}
           >
-            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            <span>{isListening ? t(lang, 'captionsStopMic') : t(lang, 'captionsStartMic')}</span>
+            {isBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : isRecordingMic ? (
+              <Square className="w-4 h-4 fill-current" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+            <span>
+              {isBusy
+                ? t(lang, 'captionsConvertingVoice')
+                : isRecordingMic
+                ? t(lang, 'captionsStopMic')
+                : t(lang, 'captionsStartMic')}
+            </span>
           </button>
 
-          {isListening && (
-            <div className="text-[11px] text-[#f24957] font-medium text-center">
-              {t(lang, 'captionsListening')}
+          {/* Live Voice Level Meter & Timer while recording */}
+          {isRecordingMic && (
+            <div className="rounded-2xl bg-[#141720] border border-rose-500/35 px-3 py-2.5 space-y-2">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="text-rose-400 font-semibold flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                  {t(lang, 'captionsListening')}
+                </span>
+                <span dir="ltr" className="font-mono-tabular text-white font-bold">
+                  {formatShortTime(micSeconds)}
+                </span>
+              </div>
+              <div className="h-8 flex items-center justify-center gap-1">
+                {micLevels.map((lvl, idx) => (
+                  <span
+                    key={idx}
+                    className="w-1.5 rounded-full bg-gradient-to-t from-[#d92b3a] to-[#ff7b86] transition-all duration-75"
+                    style={{ height: `${Math.round(Math.max(16, lvl * 100))}%` }}
+                  />
+                ))}
+              </div>
             </div>
           )}
 
-          {/* Editable Transcript Area */}
-          <div className="space-y-1.5">
-            <div className="relative">
-              <textarea
-                rows={compact ? 3 : 4}
-                dir={speechLang.startsWith('ar') || speechLang === 'auto' ? 'rtl' : 'ltr'}
-                value={transcript}
-                onChange={(e) => setTranscript(e.target.value)}
-                placeholder={t(lang, 'captionsPlaceholder')}
-                className="w-full rounded-2xl bg-[#0e1015] border border-white/12 focus:border-[#f24957] focus:outline-none p-3 text-xs text-white leading-relaxed resize-none"
-              />
-              {transcript && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTranscript('');
-                    setInterimText('');
-                    setStatusMsg('');
-                  }}
-                  title={t(lang, 'captionsClear')}
-                  className="absolute bottom-2.5 end-2.5 w-7 h-7 rounded-lg bg-white/10 hover:bg-rose-500/25 text-neutral-300 hover:text-rose-300 flex items-center justify-center cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            {interimText && (
-              <div className="px-3 py-1.5 rounded-xl bg-white/[0.04] text-xs text-neutral-300 italic">
-                {interimText}
-              </div>
+          {/* Optional Manual / Editable Script Area */}
+          <div className="relative">
+            <textarea
+              rows={compact ? 2 : 3}
+              dir={speechLang.startsWith('ar') || speechLang === 'auto' ? 'rtl' : 'ltr'}
+              value={manualText}
+              onChange={(e) => {
+                setManualText(e.target.value);
+                if (captionSegments.length > 0) setCaptionSegments([]);
+              }}
+              placeholder={t(lang, 'captionsPlaceholder')}
+              className="w-full rounded-2xl bg-[#0e1015] border border-white/12 focus:border-[#f24957] focus:outline-none p-3 text-xs text-white leading-relaxed resize-none"
+            />
+            {manualText && (
+              <button
+                type="button"
+                onClick={() => {
+                  setManualText('');
+                  setCaptionSegments([]);
+                  setStatusMsg('');
+                }}
+                title={t(lang, 'captionsClear')}
+                className="absolute bottom-2.5 end-2.5 w-7 h-7 rounded-lg bg-white/10 hover:bg-rose-500/25 text-neutral-300 hover:text-rose-300 flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
         </div>
       )}
 
-      {/* Caption Visual Style Picker */}
-      <div className="space-y-1.5">
-        <span className="text-[11px] font-medium text-neutral-300 block">
-          {t(lang, 'captionsStyleLabel')}
-        </span>
-        <div className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              ['reels', t(lang, 'captionsStyleReels')],
-              ['cinema', t(lang, 'captionsStyleCinema')],
-              ['redfox', t(lang, 'captionsStyleRedFox')],
-            ] as [CaptionStyleId, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setCaptionStyle(id)}
-              className={`min-h-[38px] px-2 rounded-xl border text-[11px] font-medium cursor-pointer ${
-                captionStyle === id
-                  ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-semibold'
-                  : 'bg-[#181b23] border-white/10 text-neutral-300'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Generate & Insert Timed Captions */}
-      <button
-        type="button"
-        disabled={mode === 'video' ? videoValidCount === 0 : micPreviewCount === 0}
-        onClick={mode === 'video' ? handleApplyVideoCaptions : handleApplyMicCaptions}
-        className="w-full min-h-[46px] px-4 rounded-2xl bg-white text-[#100e13] hover:bg-neutral-100 disabled:opacity-40 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all"
-      >
-        <Plus className="w-4 h-4 text-[#d92b3a]" />
-        <span>
-          {t(lang, 'captionsAddToTimeline')}
-          {(mode === 'video' ? videoValidCount : micPreviewCount) > 0
-            ? ` (${mode === 'video' ? videoValidCount : micPreviewCount})`
-            : ''}
-        </span>
-      </button>
-
+      {/* Status & Error Alerts (placed prominently right below action buttons!) */}
       {errorMsg && (
         <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3 py-2">
           <AlertCircle className="w-3.5 h-3.5 shrink-0" />
@@ -724,6 +868,76 @@ export function AutoCaptionsPanel({
         <div className="flex items-center gap-2 text-[11px] text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>{statusMsg}</span>
+        </div>
+      )}
+
+      {/* Prominent Add-to-Video Action Button (always visible without scrolling past long lists) */}
+      {totalReadyCount > 0 && (
+        <button
+          type="button"
+          disabled={isBusy || isRecordingMic}
+          onClick={handleApplyCaptions}
+          className="w-full min-h-[46px] px-4 rounded-2xl bg-white text-[#100e13] hover:bg-neutral-100 disabled:opacity-40 font-extrabold text-xs flex items-center justify-center gap-2 cursor-pointer transition-all shadow-lg shadow-black/25"
+        >
+          <Plus className="w-4 h-4 text-[#d92b3a]" />
+          <span>
+            {t(lang, 'captionsAddToTimeline')} ({totalReadyCount})
+          </span>
+        </button>
+      )}
+
+      {/* Editable Timed Captions List (works for BOTH Video & Voice Mic modes!) */}
+      {captionSegments.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-neutral-300">
+              {t(lang, 'captionsTimedPreview')} ({validTimedCount})
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCaptionSegments([]);
+                setManualText('');
+                setStatusMsg('');
+              }}
+              className="text-[10px] text-rose-400 hover:text-rose-300 cursor-pointer"
+            >
+              {t(lang, 'captionsClear')}
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+            {captionSegments.map((seg, idx) => {
+              const segStart = seg.start ?? 0;
+              const segEnd = segStart + seg.duration;
+              return (
+                <div
+                  key={idx}
+                  className="flex items-center gap-1.5 p-1.5 rounded-xl bg-[#0e1015] border border-white/10"
+                >
+                  <span
+                    dir="ltr"
+                    className="text-[9px] font-mono-tabular text-[#f24957] bg-[#d92b3a]/12 px-1.5 py-1 rounded-lg shrink-0"
+                  >
+                    {formatShortTime(segStart)}–{formatShortTime(segEnd)}
+                  </span>
+                  <input
+                    type="text"
+                    dir={/[\u0600-\u06FF]/.test(seg.text) ? 'rtl' : 'ltr'}
+                    value={seg.text}
+                    onChange={(e) => handleUpdateSegmentText(idx, e.target.value)}
+                    className="flex-1 min-w-0 bg-transparent text-xs text-white focus:outline-none px-1"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSegment(idx)}
+                    className="w-6 h-6 rounded-lg text-neutral-500 hover:text-rose-400 hover:bg-rose-500/15 flex items-center justify-center shrink-0 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>

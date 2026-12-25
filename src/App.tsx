@@ -765,8 +765,22 @@ export default function App() {
         });
       });
 
-      commitProject((prev) => ({ ...prev, clips: [...prev.clips, ...newClips] }));
-      if (newClips[0]) setSelectedClipId(newClips[0].id);
+      commitProject((prev) => ({
+        ...prev,
+        tracks: {
+          ...prev.tracks,
+          overlay: { ...prev.tracks.overlay, hidden: false },
+        },
+        clips: [...prev.clips, ...newClips],
+      }));
+      if (newClips[0]) {
+        setSelectedClipId(newClips[0].id);
+        const visibleTime = Number(
+          (newClips[0].start + Math.min(0.35, newClips[0].duration * 0.4)).toFixed(2)
+        );
+        currentTimeRef.current = visibleTime;
+        setCurrentTime(visibleTime);
+      }
     },
     [currentTime, commitProject]
   );
@@ -1262,6 +1276,7 @@ export default function App() {
               uploadedAssets={uploadedAssets}
               projectClips={project.clips}
               selectedClip={selectedClip}
+              currentTime={currentTime}
               onImportFiles={(files, autoAdd, target) => void handleImportFiles(files, autoAdd, target)}
               onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
               onAddMediaToTimeline={handleAddMediaToTimeline}
