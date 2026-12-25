@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -6,7 +6,6 @@ import {
   AudioWaveform,
   Camera,
   Check,
-  Crop,
   Film,
   FlipHorizontal,
   FlipVertical,

@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 2
 
@@ -105,9 +105,9 @@ jobs:
           echo "Selected UPDATE_TYPE=${UPDATE_TYPE} (${REASON})"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install web dependencies
         run: npm install --legacy-peer-deps
@@ -130,7 +130,7 @@ jobs:
 
       - name: Set up Java 21 (APK build only)
         if: env.UPDATE_TYPE == 'apk'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -238,7 +238,7 @@ jobs:
 
       - name: Upload FoxCut Signed Android APK Artifact
         if: env.UPDATE_TYPE == 'apk'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: FoxCut-RED-FOX-APK
           path: release-apk/*.apk
