@@ -30,8 +30,8 @@ jobs:
       - name: Accept Android SDK licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_DIR" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> $GITHUB_ENV
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
@@ -43,7 +43,7 @@ jobs:
       - name: Build web assets
         run: npm run build
 
-      - name: Install Capacitor Android & native file/share plugins
+      - name: Install Capacitor Android and native plugins
         run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
 
       - name: Initialize Android project and sync assets
@@ -53,78 +53,26 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Configure Android permissions (Media, Audio, Mic, Wake Lock)
+      - name: Decode Release Keystore from GitHub Secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          node -e '
-            const fs = require("fs");
-            const p = "android/app/src/main/AndroidManifest.xml";
-            let xml = fs.readFileSync(p, "utf8");
-            if (!xml.includes("READ_MEDIA_VIDEO")) {
-              const perms = [
-                "    <uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\" />",
-                "    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
-                "    <uses-permission android:name=\"android.permission.READ_MEDIA_AUDIO\" />",
-                "    <uses-permission android:name=\"android.permission.READ_MEDIA_VISUAL_USER_SELECTED\" />",
-                "    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
-                "    <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />",
-                "    <uses-permission android:name=\"android.permission.CAMERA\" />",
-                "    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />",
-                "    <uses-permission android:name=\"android.permission.MODIFY_AUDIO_SETTINGS\" />",
-                "    <uses-permission android:name=\"android.permission.WAKE_LOCK\" />"
-              ].join("\n");
-              xml = xml.replace("<application", perms + "\n    <application");
-            }
-            if (!xml.includes("requestLegacyExternalStorage")) {
-              xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\"");
-            }
-            fs.writeFileSync(p, xml);
-          '
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > android/app/release-keystore.jks
+            echo "HAS_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Keystore decoded successfully."
+          else
+            echo "HAS_SIGNING=false" >> "$GITHUB_ENV"
+            echo "Signing secrets missing; falling back to debug APK."
+          fi
 
-      - name: Inject native Android Keep-Screen-On bridge into MainActivity
-        run: |
-          node -e '
-            const fs = require("fs");
-            const path = require("path");
-            const mainAct = "android/app/src/main/java/com/redfox/foxcut/MainActivity.java";
-            if (!fs.existsSync(mainAct)) {
-              console.log("MainActivity.java not at default path, skipping");
-              process.exit(0);
-            }
-            const code = `package com.redfox.foxcut;
+      - name: Configure Android permissions, Wake Lock, and Signing
+        run: node scripts/configure-android.mjs
 
-import android.os.Bundle;
-import android.view.WindowManager;
-import android.webkit.JavascriptInterface;
-import com.getcapacitor.BridgeActivity;
-
-public class MainActivity extends BridgeActivity {
-    @Override
-    protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
-        if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().addJavascriptInterface(new KeepAwakeBridge(), "AndroidKeepAwake");
-        }
-    }
-
-    private class KeepAwakeBridge {
-        @JavascriptInterface
-        public void setKeepScreenOn(final boolean keepOn) {
-            runOnUiThread(() -> {
-                if (keepOn) {
-                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                } else {
-                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                }
-            });
-        }
-    }
-}
-`;
-            fs.writeFileSync(mainAct, code);
-            console.log("Injected AndroidKeepAwake into MainActivity.java");
-          '
-
-      - name: Generate custom RED FOX Android launcher icons from user logo PNG
+      - name: Generate custom RED FOX Android launcher icons
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
           LOGO="public/foxcut-logo.png"
@@ -143,42 +91,6 @@ public class MainActivity extends BridgeActivity {
             if [ -f "$RES/values/ic_launcher_background.xml" ]; then
               sed -i 's/#[0-9A-Fa-f]\{6\}/#0C0B0E/g' "$RES/values/ic_launcher_background.xml"
             fi
-          fi
-
-      - name: Configure Release Signing with GitHub Secrets
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > android/app/release-keystore.jks
-            echo "HAS_SIGNING=true" >> $GITHUB_ENV
-            node -e '
-              const fs = require("fs");
-              const gradlePath = "android/app/build.gradle";
-              let gradle = fs.readFileSync(gradlePath, "utf8");
-              if (!gradle.includes("signingConfigs {")) {
-                gradle = gradle.replace(/release\s*\{/, "release {\n            signingConfig signingConfigs.release");
-                const signingBlock = `
-    signingConfigs {
-        release {
-            storeFile file("release-keystore.jks")
-            storePassword System.getenv("KEYSTORE_PASSWORD")
-            keyAlias System.getenv("KEY_ALIAS")
-            keyPassword System.getenv("KEY_PASSWORD")
-        }
-    }
-    buildTypes {`;
-                gradle = gradle.replace("buildTypes {", signingBlock);
-                fs.writeFileSync(gradlePath, gradle);
-              }
-            '
-            echo "Release signing configured successfully."
-          else
-            echo "HAS_SIGNING=false" >> $GITHUB_ENV
-            echo "Signing secrets missing; falling back to debug APK."
           fi
 
       - name: Build Android APK (Signed Release or Debug Fallback)
