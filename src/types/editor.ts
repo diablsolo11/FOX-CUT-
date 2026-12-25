@@ -6,7 +6,7 @@ export type FitMode = 'cover' | 'contain';
 
 export type CanvasBgMode = 'black' | 'blur' | 'white' | 'redfox';
 
-export type TrackType = 'overlay' | 'video' | 'audio';
+export type TrackType = 'overlay' | 'pip' | 'video' | 'audio';
 
 export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio';
 
@@ -15,6 +15,7 @@ export type TransitionType =
   | 'crossfade'
   | 'fade-black'
   | 'fade-white'
+  | 'flash-red'
   | 'slide-left'
   | 'slide-right'
   | 'slide-up'
@@ -23,7 +24,13 @@ export type TransitionType =
   | 'zoom-out'
   | 'wipe-right'
   | 'wipe-left'
+  | 'wipe-diagonal'
   | 'circle-open'
+  | 'diamond-open'
+  | 'split-h'
+  | 'split-v'
+  | 'blinds'
+  | 'blur-dissolve'
   | 'spin'
   | 'glitch';
 
@@ -43,8 +50,16 @@ export type TextFontFamily =
   | 'Changa'
   | 'Amiri'
   | 'IBM Plex Sans Arabic'
+  | 'Readex Pro'
+  | 'Almarai'
+  | 'El Messiri'
+  | 'Lalezar'
+  | 'Reem Kufi'
   | 'Bebas Neue'
   | 'Montserrat'
+  | 'Oswald'
+  | 'Playfair Display'
+  | 'Poppins'
   | 'JetBrains Mono';
 
 export type TextAnimation =
@@ -58,27 +73,94 @@ export type TextAnimation =
   | 'pulse'
   | 'glitch';
 
+export type VoiceEffectPreset =
+  | 'none'
+  | 'frontman'
+  | 'studio'
+  | 'deep'
+  | 'demon'
+  | 'anonymous'
+  | 'robot'
+  | 'radio'
+  | 'megaphone'
+  | 'telephone'
+  | 'echo'
+  | 'stadium'
+  | 'high'
+  | 'whisper'
+  | 'underwater'
+  | 'vinyl';
+
+export interface AudioFxSettings {
+  denoise: boolean;
+  denoiseStrength?: number; // 0 to 100 (voice isolation aggressiveness)
+  voiceEnhance: boolean;
+  bassBoost: boolean;
+  voiceEffect: VoiceEffectPreset;
+}
+
+export type StickerCategory = 'social' | 'editing' | 'arrows' | 'reactions' | 'fx';
+
 export type StickerType =
+  // Social & Creator CTA
   | 'redfox'
-  | 'location'
-  | 'rec'
-  | 'live'
   | 'subscribe'
   | 'like'
+  | 'dislike'
   | 'bell'
   | 'verified'
-  | 'fire'
-  | 'crown'
-  | 'sparkle'
-  | 'lightning'
-  | 'trophy'
-  | 'music'
-  | 'hot'
-  | 'new-tag'
-  | 'arrow'
   | 'heart'
+  | 'comment'
+  | 'share'
+  | 'live'
+  | 'bookmark'
+  | 'eye-views'
+  // Montage & Editing HUD
+  | 'rec'
+  | 'frame'
+  | 'play-btn'
+  | 'pause-btn'
+  | 'clapper'
+  | 'camera'
+  | 'mic'
+  | 'headphones'
+  | 'volume-mute'
+  | 'timer'
+  | 'battery-low'
+  | 'wifi'
+  | 'red-x'
+  | 'check-green'
+  | 'warning'
+  | 'stop-sign'
+  // Arrows & Focus
+  | 'arrow'
+  | 'arrow-up'
+  | 'arrow-down'
+  | 'arrow-curved'
+  | 'target'
+  | 'circle-mark'
+  | 'pointer-hand'
+  | 'location'
+  // Reactions & Viral
+  | 'fire'
+  | 'hot'
+  | 'skull'
+  | 'cool-shades'
+  | 'exclamation'
+  | 'question'
+  | 'hundred'
+  // VIP & FX
+  | 'crown'
+  | 'diamond'
+  | 'trophy'
+  | 'lightning'
+  | 'sparkle'
   | 'star'
-  | 'frame';
+  | 'music'
+  | 'rocket'
+  | 'boom'
+  | 'dollar'
+  | 'new-tag';
 
 export type SynthAudioPresetId =
   | 'maghreb-lofi'
@@ -139,6 +221,7 @@ export interface StickerProperties {
 export interface TimelineClip {
   id: string;
   track: TrackType;
+  laneIndex?: number; // 0-based sub-lane within track (e.g. V2=pip[0], V3=pip[1], A1=audio[0], A2=audio[1]...)
   kind: ClipKind;
   name: string;
   assetId?: string;
@@ -159,17 +242,19 @@ export interface TimelineClip {
   muted: boolean;
   fadeIn: number;   // seconds
   fadeOut: number;  // seconds
+  audioFx?: AudioFxSettings;
 
   // Transform (normalized x, y where 0.5, 0.5 is center)
   x: number;
   y: number;
-  scale: number;    // 0.1 to 3
+  scale: number;    // 0.1 to 3.5
   rotation: number; // degrees
   flipH: boolean;
   flipV: boolean;
   opacity: number;  // 0 to 1
   fitMode?: FitMode;
   canvasBg?: CanvasBgMode;
+  borderRadius?: number; // px for PiP rounded corners
 
   // Visual grading & transitions (video / image)
   filterId: string;
@@ -185,8 +270,15 @@ export interface TimelineClip {
 
 export interface TrackSettings {
   overlay: { muted: boolean; hidden: boolean; locked: boolean };
+  pip: { muted: boolean; hidden: boolean; locked: boolean };
   video: { muted: boolean; hidden: boolean; locked: boolean };
   audio: { muted: boolean; hidden: boolean; locked: boolean };
+}
+
+export interface TrackCounts {
+  pip: number;     // number of overlay video lanes (V2, V3, V4...; default 1 => V2)
+  audio: number;   // number of audio lanes (A1, A2, A3...; default 1 => A1)
+  overlay: number; // number of text/sticker lanes (T1, T2...; default 1 => T1)
 }
 
 export interface EditorProject {
@@ -196,6 +288,7 @@ export interface EditorProject {
   fps: 30 | 60;
   clips: TimelineClip[];
   tracks: TrackSettings;
+  trackCounts?: TrackCounts;
   updatedAt: number;
 }
 

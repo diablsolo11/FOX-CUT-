@@ -1,16 +1,19 @@
 import {
   AspectRatio,
+  AudioFxSettings,
   ColorAdjustments,
   EditorProject,
   FilterPreset,
   Language,
   MediaAsset,
+  StickerCategory,
   StickerType,
   SynthAudioPresetId,
   TextFontFamily,
   TextProperties,
   TimelineClip,
   TransitionType,
+  VoiceEffectPreset,
 } from '../types/editor';
 
 export const DEFAULT_ADJUSTMENTS: ColorAdjustments = {
@@ -23,6 +26,38 @@ export const DEFAULT_ADJUSTMENTS: ColorAdjustments = {
   hue: 0,
   fade: 0,
 };
+
+export const DEFAULT_AUDIO_FX: AudioFxSettings = {
+  denoise: false,
+  denoiseStrength: 82,
+  voiceEnhance: false,
+  bassBoost: false,
+  voiceEffect: 'none',
+};
+
+export const VOICE_EFFECT_OPTIONS: {
+  id: VoiceEffectPreset;
+  nameAr: string;
+  nameEn: string;
+  featured?: boolean;
+}[] = [
+  { id: 'none', nameAr: 'أصلي', nameEn: 'Original' },
+  { id: 'frontman', nameAr: '🎭 فرونت مان', nameEn: '🎭 Front Man', featured: true },
+  { id: 'studio', nameAr: '🎙️ بودكاست', nameEn: '🎙️ Studio Pro' },
+  { id: 'deep', nameAr: 'صوت عميق', nameEn: 'Deep Boss' },
+  { id: 'demon', nameAr: 'وحش مرعب', nameEn: 'Dark Demon' },
+  { id: 'anonymous', nameAr: 'مجهول هكر', nameEn: 'Anonymous' },
+  { id: 'robot', nameAr: 'روبوت', nameEn: 'Robot' },
+  { id: 'radio', nameAr: 'لاسلكي', nameEn: 'Walkie-Talkie' },
+  { id: 'megaphone', nameAr: 'مكبر صوت', nameEn: 'Megaphone' },
+  { id: 'telephone', nameAr: 'هاتف قديم', nameEn: 'Telephone' },
+  { id: 'echo', nameAr: 'صدى سينما', nameEn: 'Cinema Echo' },
+  { id: 'stadium', nameAr: 'ملعب كبير', nameEn: 'Stadium' },
+  { id: 'high', nameAr: 'سنجاب حاد', nameEn: 'Chipmunk' },
+  { id: 'whisper', nameAr: 'همس سينما', nameEn: 'Whisper' },
+  { id: 'underwater', nameAr: 'تحت الماء', nameEn: 'Underwater' },
+  { id: 'vinyl', nameAr: 'فنتج لو-فاي', nameEn: 'Lo-Fi Vinyl' },
+];
 
 export const ASPECT_RATIO_OPTIONS: {
   id: AspectRatio;
@@ -38,15 +73,23 @@ export const ASPECT_RATIO_OPTIONS: {
   { id: '21:9', labelAr: 'سينمائي', labelEn: 'Cinema' },
 ];
 
-export const TEXT_FONT_OPTIONS: { id: TextFontFamily; label: string }[] = [
-  { id: 'Cairo', label: 'Cairo (عربي عصري)' },
-  { id: 'Tajawal', label: 'Tajawal (تجول ناعم)' },
-  { id: 'Changa', label: 'Changa (عريض قوي)' },
-  { id: 'Amiri', label: 'Amiri (كلاسيكي فخم)' },
-  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex Arabic' },
-  { id: 'Bebas Neue', label: 'Bebas Neue (Cinema)' },
-  { id: 'Montserrat', label: 'Montserrat (Modern)' },
-  { id: 'JetBrains Mono', label: 'JetBrains Mono (Code)' },
+export const TEXT_FONT_OPTIONS: { id: TextFontFamily; label: string; sampleAr: string; sampleEn: string }[] = [
+  { id: 'Cairo', label: 'Cairo · كايرو عصري', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Tajawal', label: 'Tajawal · تجول ناعم', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Changa', label: 'Changa · عريض قوي', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Amiri', label: 'Amiri · أميري فخم', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'IBM Plex Sans Arabic', label: 'IBM Plex · تقني', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Readex Pro', label: 'Readex Pro · أنيق', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Almarai', label: 'Almarai · المراعي', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'El Messiri', label: 'El Messiri · المسيري', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Lalezar', label: 'Lalezar · بوستر', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Reem Kufi', label: 'Reem Kufi · كوفي', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Bebas Neue', label: 'Bebas Neue · Cinema', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Montserrat', label: 'Montserrat · Modern', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Oswald', label: 'Oswald · Headline', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Playfair Display', label: 'Playfair · Luxury', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'Poppins', label: 'Poppins · Rounded', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
+  { id: 'JetBrains Mono', label: 'JetBrains · Tech', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
 ];
 
 function generateSeededWaveform(seed: number, length = 64, energy = 0.8): number[] {
@@ -350,6 +393,78 @@ export const FILTER_PRESETS: FilterPreset[] = [
     tintAlpha: 0.14,
     previewGradient: 'linear-gradient(135deg, #0891b2 0%, #312e81 100%)',
   },
+  {
+    id: 'desert-gold',
+    nameAr: 'ذهب الصحراء',
+    nameEn: 'Desert Gold',
+    cssFilter: 'contrast(1.18) saturate(1.32) sepia(0.24) brightness(1.03)',
+    tintColor: '#f59e0b',
+    tintAlpha: 0.12,
+    previewGradient: 'linear-gradient(135deg, #f59e0b 0%, #78350f 100%)',
+  },
+  {
+    id: 'arctic-ice',
+    nameAr: 'جليد أزرق',
+    nameEn: 'Arctic Ice',
+    cssFilter: 'contrast(1.1) brightness(1.06) saturate(0.85) hue-rotate(15deg)',
+    tintColor: '#38bdf8',
+    tintAlpha: 0.14,
+    previewGradient: 'linear-gradient(135deg, #38bdf8 0%, #1e3a8a 100%)',
+  },
+  {
+    id: 'velvet-purple',
+    nameAr: 'بنفسجي مخملي',
+    nameEn: 'Velvet Purple',
+    cssFilter: 'contrast(1.18) saturate(1.22) brightness(0.95)',
+    tintColor: '#8b5cf6',
+    tintAlpha: 0.16,
+    previewGradient: 'linear-gradient(135deg, #7c3aed 0%, #1e1b4b 100%)',
+  },
+  {
+    id: 'kodak-portra',
+    nameAr: 'كوداك بورتريه',
+    nameEn: 'Kodak Portra',
+    cssFilter: 'contrast(1.04) brightness(1.05) saturate(1.12) sepia(0.14)',
+    tintColor: '#fbbf24',
+    tintAlpha: 0.06,
+    previewGradient: 'linear-gradient(135deg, #eab308 0%, #7c2d12 100%)',
+  },
+  {
+    id: 'dark-knight',
+    nameAr: 'ظلام سينمائي',
+    nameEn: 'Dark Knight',
+    cssFilter: 'contrast(1.4) brightness(0.86) saturate(0.75)',
+    tintColor: '#1e293b',
+    tintAlpha: 0.18,
+    previewGradient: 'linear-gradient(135deg, #334155 0%, #020617 100%)',
+  },
+  {
+    id: 'pastel-dream',
+    nameAr: 'باستيل حالم',
+    nameEn: 'Pastel Dream',
+    cssFilter: 'contrast(0.9) brightness(1.12) saturate(1.15)',
+    tintColor: '#f472b6',
+    tintAlpha: 0.13,
+    previewGradient: 'linear-gradient(135deg, #f472b6 0%, #818cf8 100%)',
+  },
+  {
+    id: 'forest-deep',
+    nameAr: 'غابة عميقة',
+    nameEn: 'Deep Forest',
+    cssFilter: 'contrast(1.16) saturate(1.08) brightness(0.92)',
+    tintColor: '#15803d',
+    tintAlpha: 0.15,
+    previewGradient: 'linear-gradient(135deg, #16a34a 0%, #052e16 100%)',
+  },
+  {
+    id: 'crimson-noir',
+    nameAr: 'أحمر درامي',
+    nameEn: 'Crimson Drama',
+    cssFilter: 'contrast(1.32) saturate(0.8) brightness(0.92)',
+    tintColor: '#dc2626',
+    tintAlpha: 0.2,
+    previewGradient: 'linear-gradient(135deg, #dc2626 0%, #09090b 100%)',
+  },
 ];
 
 export const TRANSITION_PRESETS: {
@@ -359,6 +474,7 @@ export const TRANSITION_PRESETS: {
     | 'trCrossfade'
     | 'trFadeBlack'
     | 'trFadeWhite'
+    | 'trFlashRed'
     | 'trSlideLeft'
     | 'trSlideRight'
     | 'trSlideUp'
@@ -367,7 +483,13 @@ export const TRANSITION_PRESETS: {
     | 'trZoomOut'
     | 'trWipeRight'
     | 'trWipeLeft'
+    | 'trWipeDiagonal'
     | 'trCircleOpen'
+    | 'trDiamondOpen'
+    | 'trSplitH'
+    | 'trSplitV'
+    | 'trBlinds'
+    | 'trBlurDissolve'
     | 'trSpin'
     | 'trGlitch';
 }[] = [
@@ -375,6 +497,8 @@ export const TRANSITION_PRESETS: {
   { id: 'crossfade', labelKey: 'trCrossfade' },
   { id: 'fade-black', labelKey: 'trFadeBlack' },
   { id: 'fade-white', labelKey: 'trFadeWhite' },
+  { id: 'flash-red', labelKey: 'trFlashRed' },
+  { id: 'blur-dissolve', labelKey: 'trBlurDissolve' },
   { id: 'zoom-in', labelKey: 'trZoomIn' },
   { id: 'zoom-out', labelKey: 'trZoomOut' },
   { id: 'slide-left', labelKey: 'trSlideLeft' },
@@ -383,7 +507,12 @@ export const TRANSITION_PRESETS: {
   { id: 'slide-down', labelKey: 'trSlideDown' },
   { id: 'wipe-right', labelKey: 'trWipeRight' },
   { id: 'wipe-left', labelKey: 'trWipeLeft' },
+  { id: 'wipe-diagonal', labelKey: 'trWipeDiagonal' },
   { id: 'circle-open', labelKey: 'trCircleOpen' },
+  { id: 'diamond-open', labelKey: 'trDiamondOpen' },
+  { id: 'split-h', labelKey: 'trSplitH' },
+  { id: 'split-v', labelKey: 'trSplitV' },
+  { id: 'blinds', labelKey: 'trBlinds' },
   { id: 'spin', labelKey: 'trSpin' },
   { id: 'glitch', labelKey: 'trGlitch' },
 ];
@@ -410,12 +539,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'cinema-title',
     labelKey: 'addHeading',
-    previewAr: 'رحلة بين البحر والصحراء',
-    previewEn: 'ALGIERS TO SAHARA',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.5,
     style: {
       fontFamily: 'Cairo',
-      fontSize: 78,
+      fontSize: 82,
       fontWeight: 800,
       color: '#ffffff',
       backgroundColor: '#000000',
@@ -429,12 +558,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'reels-bold',
     labelKey: 'addReelsCaption',
-    previewAr: 'لحظة لا تُنسى ✨',
-    previewEn: 'UNFORGETTABLE MOMENT',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.78,
     style: {
       fontFamily: 'Changa',
-      fontSize: 58,
+      fontSize: 64,
       fontWeight: 800,
       color: '#fef08a',
       backgroundColor: '#0f1116',
@@ -448,12 +577,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'redfox-neon',
     labelKey: 'addRedFoxNeon',
-    previewAr: 'RED FOX STUDIO',
-    previewEn: 'RED FOX STUDIO',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.5,
     style: {
       fontFamily: 'Bebas Neue',
-      fontSize: 82,
+      fontSize: 86,
       fontWeight: 800,
       color: '#ff4d5a',
       backgroundColor: '#09080c',
@@ -468,12 +597,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'breaking-news',
     labelKey: 'addBreakingNews',
-    previewAr: 'عاجل · شاهد حتى النهاية',
-    previewEn: 'WATCH UNTIL THE END',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.84,
     style: {
       fontFamily: 'Cairo',
-      fontSize: 44,
+      fontSize: 52,
       fontWeight: 800,
       color: '#ffffff',
       backgroundColor: '#d92b3a',
@@ -487,12 +616,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'gold-luxury',
     labelKey: 'addGoldTitle',
-    previewAr: 'أسلوب سينمائي فاخر',
-    previewEn: 'CINEMA LUXURY',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.45,
     style: {
-      fontFamily: 'Amiri',
-      fontSize: 74,
+      fontFamily: 'Playfair Display',
+      fontSize: 78,
       fontWeight: 700,
       color: '#fbbf24',
       backgroundColor: '#000000',
@@ -500,19 +629,19 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
       strokeColor: '#1f1305',
       strokeWidth: 3,
       align: 'center',
-      animation: 'fade',
+      animation: 'pop',
       glow: true,
     },
   },
   {
     id: 'glitch-pop',
     labelKey: 'addGlitchTitle',
-    previewAr: 'تأثير قوي ⚡',
-    previewEn: 'GLITCH IMPACT',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.5,
     style: {
       fontFamily: 'Montserrat',
-      fontSize: 66,
+      fontSize: 72,
       fontWeight: 800,
       color: '#38bdf8',
       backgroundColor: '#09090b',
@@ -527,12 +656,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'lower-third',
     labelKey: 'addLowerThird',
-    previewAr: 'القصبة · الجزائر العاصمة',
-    previewEn: 'Casbah · Algiers',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.84,
     style: {
-      fontFamily: 'Tajawal',
-      fontSize: 42,
+      fontFamily: 'Oswald',
+      fontSize: 48,
       fontWeight: 700,
       color: '#f8fafc',
       backgroundColor: '#18181b',
@@ -540,18 +669,18 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
       strokeColor: '#f24957',
       strokeWidth: 0,
       align: 'center',
-      animation: 'slide-up',
+      animation: 'slide-down',
     },
   },
   {
     id: 'minimal-sub',
     labelKey: 'addMinimalSub',
-    previewAr: 'كل مشهد يحكي قصة مختلفة',
-    previewEn: 'Every frame tells a different story',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.86,
     style: {
-      fontFamily: 'IBM Plex Sans Arabic',
-      fontSize: 38,
+      fontFamily: 'Poppins',
+      fontSize: 44,
       fontWeight: 500,
       color: '#ffffff',
       backgroundColor: '#000000',
@@ -565,12 +694,12 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
   {
     id: 'editorial-quote',
     labelKey: 'addQuote',
-    previewAr: 'اصنع قصتك بأسلوبك الخاص',
-    previewEn: 'Craft your story, frame by frame',
+    previewAr: 'RED FOX',
+    previewEn: 'RED FOX',
     defaultY: 0.5,
     style: {
-      fontFamily: 'Cairo',
-      fontSize: 54,
+      fontFamily: 'JetBrains Mono',
+      fontSize: 58,
       fontWeight: 700,
       color: '#f8fafc',
       backgroundColor: '#111014',
@@ -585,199 +714,83 @@ export const TEXT_PRESET_TEMPLATES: TextPresetTemplate[] = [
 
 export const STICKER_PRESETS: {
   type: StickerType;
-  category: 'social' | 'badge' | 'fx';
+  category: StickerCategory;
   nameAr: string;
   nameEn: string;
   defaultLabelAr: string;
   defaultLabelEn: string;
   accentColor: string;
 }[] = [
-  {
-    type: 'redfox',
-    category: 'badge',
-    nameAr: 'شارة RED FOX',
-    nameEn: 'RED FOX Badge',
-    defaultLabelAr: 'RED FOX · PRO',
-    defaultLabelEn: 'RED FOX · PRO',
-    accentColor: '#e63946',
-  },
-  {
-    type: 'live',
-    category: 'social',
-    nameAr: 'بث مباشر LIVE',
-    nameEn: 'LIVE Stream',
-    defaultLabelAr: 'مباشر LIVE',
-    defaultLabelEn: 'LIVE NOW',
-    accentColor: '#ef4444',
-  },
-  {
-    type: 'subscribe',
-    category: 'social',
-    nameAr: 'زر المتابعة',
-    nameEn: 'Follow CTA',
-    defaultLabelAr: 'اشترك وتابعني',
-    defaultLabelEn: 'Subscribe Now',
-    accentColor: '#f24957',
-  },
-  {
-    type: 'like',
-    category: 'social',
-    nameAr: 'زر الإعجاب',
-    nameEn: 'Like Button',
-    defaultLabelAr: 'لايك للفيديو',
-    defaultLabelEn: 'Drop a Like',
-    accentColor: '#38bdf8',
-  },
-  {
-    type: 'bell',
-    category: 'social',
-    nameAr: 'جرس التنبيهات',
-    nameEn: 'Notify Bell',
-    defaultLabelAr: 'فعّل الجرس',
-    defaultLabelEn: 'Turn On Bell',
-    accentColor: '#f59e0b',
-  },
-  {
-    type: 'verified',
-    category: 'social',
-    nameAr: 'علامة التوثيق',
-    nameEn: 'Verified Check',
-    defaultLabelAr: 'حساب موثّق',
-    defaultLabelEn: 'Verified',
-    accentColor: '#3b82f6',
-  },
-  {
-    type: 'location',
-    category: 'badge',
-    nameAr: 'موقع جغرافي',
-    nameEn: 'Location Pin',
-    defaultLabelAr: 'الجزائر العاصمة',
-    defaultLabelEn: 'Algiers, DZ',
-    accentColor: '#e63946',
-  },
-  {
-    type: 'rec',
-    category: 'badge',
-    nameAr: 'تصوير REC 4K',
-    nameEn: 'Camera REC 4K',
-    defaultLabelAr: 'REC 4K',
-    defaultLabelEn: 'REC 4K',
-    accentColor: '#ef4444',
-  },
-  {
-    type: 'hot',
-    category: 'badge',
-    nameAr: 'ترند HOT',
-    nameEn: 'Trending HOT',
-    defaultLabelAr: 'ترند اليوم',
-    defaultLabelEn: 'TRENDING',
-    accentColor: '#f97316',
-  },
-  {
-    type: 'new-tag',
-    category: 'badge',
-    nameAr: 'شارة جديد NEW',
-    nameEn: 'NEW Release',
-    defaultLabelAr: 'جديد NEW',
-    defaultLabelEn: 'NEW DROP',
-    accentColor: '#10b981',
-  },
-  {
-    type: 'fire',
-    category: 'fx',
-    nameAr: 'شعلة نار',
-    nameEn: 'Fire Flame',
-    defaultLabelAr: 'نار 🔥',
-    defaultLabelEn: 'ON FIRE',
-    accentColor: '#f97316',
-  },
-  {
-    type: 'crown',
-    category: 'fx',
-    nameAr: 'تاج VIP',
-    nameEn: 'VIP Crown',
-    defaultLabelAr: 'VIP مميز',
-    defaultLabelEn: 'VIP KING',
-    accentColor: '#eab308',
-  },
-  {
-    type: 'lightning',
-    category: 'fx',
-    nameAr: 'برق سريع',
-    nameEn: 'Energy Bolt',
-    defaultLabelAr: 'طاقة قصوى',
-    defaultLabelEn: 'HIGH ENERGY',
-    accentColor: '#facc15',
-  },
-  {
-    type: 'sparkle',
-    category: 'fx',
-    nameAr: 'بريق سحري',
-    nameEn: 'Magic Sparkle',
-    defaultLabelAr: 'لمسة سحرية',
-    defaultLabelEn: 'MAGIC CUT',
-    accentColor: '#c084fc',
-  },
-  {
-    type: 'trophy',
-    category: 'fx',
-    nameAr: 'كأس البطولة',
-    nameEn: 'Champion Trophy',
-    defaultLabelAr: 'المركز الأول',
-    defaultLabelEn: '#1 WINNER',
-    accentColor: '#fbbf24',
-  },
-  {
-    type: 'music',
-    category: 'fx',
-    nameAr: 'نغمة موسيقية',
-    nameEn: 'Music Note',
-    defaultLabelAr: 'صوت أصلي',
-    defaultLabelEn: 'Original Audio',
-    accentColor: '#ec4899',
-  },
-  {
-    type: 'heart',
-    category: 'social',
-    nameAr: 'قلب تفاعلي',
-    nameEn: 'Heart Badge',
-    defaultLabelAr: 'أعجبني',
-    defaultLabelEn: 'Loved',
-    accentColor: '#f43f5e',
-  },
-  {
-    type: 'star',
-    category: 'fx',
-    nameAr: 'نجمة مميزة',
-    nameEn: 'Highlight Star',
-    defaultLabelAr: 'لقطة اليوم',
-    defaultLabelEn: 'Top Shot',
-    accentColor: '#eab308',
-  },
-  {
-    type: 'arrow',
-    category: 'badge',
-    nameAr: 'سهم توجيه',
-    nameEn: 'Pointer Arrow',
-    defaultLabelAr: 'شاهد هنا',
-    defaultLabelEn: 'Look here',
-    accentColor: '#38bdf8',
-  },
-  {
-    type: 'frame',
-    category: 'badge',
-    nameAr: 'إطار كاميرا سينمائي',
-    nameEn: 'Viewfinder Frame',
-    defaultLabelAr: '24 FPS · RAW',
-    defaultLabelEn: '24 FPS · RAW',
-    accentColor: '#e2e8f0',
-  },
+  // Social & Creator CTA (12)
+  { type: 'redfox', category: 'social', nameAr: 'RED FOX', nameEn: 'RED FOX', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#e63946' },
+  { type: 'subscribe', category: 'social', nameAr: 'اشتراك يوتيوب', nameEn: 'Subscribe', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'like', category: 'social', nameAr: 'لايك', nameEn: 'Like', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#38bdf8' },
+  { type: 'dislike', category: 'social', nameAr: 'ديسلايك', nameEn: 'Dislike', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f43f5e' },
+  { type: 'bell', category: 'social', nameAr: 'جرس التنبيه', nameEn: 'Notify Bell', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f59e0b' },
+  { type: 'verified', category: 'social', nameAr: 'توثيق أزرق', nameEn: 'Verified', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#3b82f6' },
+  { type: 'heart', category: 'social', nameAr: 'قلب أحمر', nameEn: 'Heart', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f43f5e' },
+  { type: 'comment', category: 'social', nameAr: 'تعليق', nameEn: 'Comment', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#e2e8f0' },
+  { type: 'share', category: 'social', nameAr: 'مشاركة', nameEn: 'Share', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#22c55e' },
+  { type: 'live', category: 'social', nameAr: 'بث مباشر', nameEn: 'Live Dot', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'bookmark', category: 'social', nameAr: 'حفظ المنشور', nameEn: 'Bookmark', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#fbbf24' },
+  { type: 'eye-views', category: 'social', nameAr: 'مشاهدات', nameEn: 'Views Eye', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#38bdf8' },
+
+  // Global Montage & Editing HUD (16)
+  { type: 'rec', category: 'editing', nameAr: 'تسجيل REC', nameEn: 'Camera REC', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'frame', category: 'editing', nameAr: 'إطار كاميرا', nameEn: 'Viewfinder', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#e2e8f0' },
+  { type: 'play-btn', category: 'editing', nameAr: 'زر تشغيل', nameEn: 'Play Button', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f24957' },
+  { type: 'pause-btn', category: 'editing', nameAr: 'إيقاف مؤقت', nameEn: 'Pause', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f8fafc' },
+  { type: 'clapper', category: 'editing', nameAr: 'كلاكيت سينما', nameEn: 'Clapperboard', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f8fafc' },
+  { type: 'camera', category: 'editing', nameAr: 'كاميرا تصوير', nameEn: 'Camera', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#e2e8f0' },
+  { type: 'mic', category: 'editing', nameAr: 'ميكروفون', nameEn: 'Microphone', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f24957' },
+  { type: 'headphones', category: 'editing', nameAr: 'سماعات', nameEn: 'Headphones', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#c084fc' },
+  { type: 'volume-mute', category: 'editing', nameAr: 'كتم الصوت', nameEn: 'Mute Audio', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'timer', category: 'editing', nameAr: 'مؤقت ساعة', nameEn: 'Stopwatch', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#38bdf8' },
+  { type: 'battery-low', category: 'editing', nameAr: 'بطارية ضعيفة', nameEn: 'Low Battery', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'wifi', category: 'editing', nameAr: 'إشارة واي فاي', nameEn: 'Wi-Fi Signal', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#22c55e' },
+  { type: 'check-green', category: 'editing', nameAr: 'علامة صح', nameEn: 'Checkmark', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#22c55e' },
+  { type: 'red-x', category: 'editing', nameAr: 'علامة خطأ X', nameEn: 'Red Cross', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'warning', category: 'editing', nameAr: 'تحذير مهم', nameEn: 'Warning', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#facc15' },
+  { type: 'stop-sign', category: 'editing', nameAr: 'توقف / ممنوع', nameEn: 'No / Ban', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+
+  // Arrows & Focus Highlights (8)
+  { type: 'arrow', category: 'arrows', nameAr: 'سهم يمين', nameEn: 'Arrow Right', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f24957' },
+  { type: 'arrow-up', category: 'arrows', nameAr: 'سهم للأعلى', nameEn: 'Arrow Up', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#22c55e' },
+  { type: 'arrow-down', category: 'arrows', nameAr: 'سهم للأسفل', nameEn: 'Arrow Down', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f59e0b' },
+  { type: 'arrow-curved', category: 'arrows', nameAr: 'سهم منحني', nameEn: 'Curved Arrow', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#38bdf8' },
+  { type: 'target', category: 'arrows', nameAr: 'هدف تصويب', nameEn: 'Crosshair', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'circle-mark', category: 'arrows', nameAr: 'دائرة تركيز', nameEn: 'Focus Circle', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'pointer-hand', category: 'arrows', nameAr: 'مؤشر ضغط', nameEn: 'Click Pointer', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ffffff' },
+  { type: 'location', category: 'arrows', nameAr: 'دبوس موقع', nameEn: 'Location Pin', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#e63946' },
+
+  // Viral Reactions & Emphasis (7)
+  { type: 'fire', category: 'reactions', nameAr: 'نار حماس', nameEn: 'Fire Flame', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f97316' },
+  { type: 'hot', category: 'reactions', nameAr: 'لهب قوي', nameEn: 'Blaze', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'skull', category: 'reactions', nameAr: 'جمجمة ضحك', nameEn: 'Skull', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f8fafc' },
+  { type: 'cool-shades', category: 'reactions', nameAr: 'نظارات ثقة', nameEn: 'Thug Shades', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f8fafc' },
+  { type: 'exclamation', category: 'reactions', nameAr: 'تعجب صدمة !', nameEn: 'Alert !', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+  { type: 'question', category: 'reactions', nameAr: 'استفهام ؟', nameEn: 'Question ?', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#facc15' },
+  { type: 'hundred', category: 'reactions', nameAr: '100% أسطوري', nameEn: '100 Score', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ef4444' },
+
+  // VIP & FX Symbols (11)
+  { type: 'crown', category: 'fx', nameAr: 'تاج ملكي', nameEn: 'VIP Crown', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#eab308' },
+  { type: 'diamond', category: 'fx', nameAr: 'ألماسة', nameEn: 'Diamond', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#38bdf8' },
+  { type: 'trophy', category: 'fx', nameAr: 'كأس بطل', nameEn: 'Trophy', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#fbbf24' },
+  { type: 'lightning', category: 'fx', nameAr: 'برق طاقة', nameEn: 'Lightning', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#facc15' },
+  { type: 'sparkle', category: 'fx', nameAr: 'بريق سحري', nameEn: 'Sparkle', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#c084fc' },
+  { type: 'star', category: 'fx', nameAr: 'نجمة ذهبية', nameEn: 'Gold Star', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#eab308' },
+  { type: 'music', category: 'fx', nameAr: 'نغمة موسيقى', nameEn: 'Music Note', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#ec4899' },
+  { type: 'rocket', category: 'fx', nameAr: 'صاروخ ترند', nameEn: 'Rocket', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#f97316' },
+  { type: 'boom', category: 'fx', nameAr: 'انفجار أكشن', nameEn: 'Boom Burst', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#facc15' },
+  { type: 'dollar', category: 'fx', nameAr: 'دولار أرباح', nameEn: 'Dollar Cash', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#22c55e' },
+  { type: 'new-tag', category: 'fx', nameAr: 'ختم مميز', nameEn: 'Starburst', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#10b981' },
 ];
 
 export function createBaseClip(
   partial: Partial<TimelineClip> & Pick<TimelineClip, 'id' | 'track' | 'kind' | 'name' | 'start' | 'duration'>
 ): TimelineClip {
   return {
+    laneIndex: 0,
     trimStart: 0,
     mediaDuration: partial.duration,
     speed: 1,
@@ -785,6 +798,7 @@ export function createBaseClip(
     muted: false,
     fadeIn: 0,
     fadeOut: 0,
+    audioFx: { ...DEFAULT_AUDIO_FX },
     x: 0.5,
     y: 0.5,
     scale: 1,
@@ -794,6 +808,7 @@ export function createBaseClip(
     opacity: 1,
     fitMode: 'cover',
     canvasBg: 'blur',
+    borderRadius: 0,
     filterId: 'none',
     adjustments: { ...DEFAULT_ADJUSTMENTS },
     transitionIn: 'none',
@@ -907,7 +922,7 @@ export function createStarterProject(lang: Language): EditorProject {
       scale: 0.95,
       sticker: {
         stickerType: 'redfox',
-        label: isAr ? 'الصحراء الكبرى · RED FOX' : 'Sahara Dunes · RED FOX',
+        label: '',
         accentColor: '#e63946',
         animation: 'pop',
       },
@@ -962,9 +977,11 @@ export function createStarterProject(lang: Language): EditorProject {
     clips,
     tracks: {
       overlay: { muted: false, hidden: false, locked: false },
+      pip: { muted: false, hidden: false, locked: false },
       video: { muted: false, hidden: false, locked: false },
       audio: { muted: false, hidden: false, locked: false },
     },
+    trackCounts: { pip: 0, audio: 1, overlay: 1 },
     updatedAt: Date.now(),
   };
 }
@@ -978,9 +995,11 @@ export function createBlankProject(lang: Language): EditorProject {
     clips: [],
     tracks: {
       overlay: { muted: false, hidden: false, locked: false },
+      pip: { muted: false, hidden: false, locked: false },
       video: { muted: false, hidden: false, locked: false },
       audio: { muted: false, hidden: false, locked: false },
     },
+    trackCounts: { pip: 0, audio: 1, overlay: 1 },
     updatedAt: Date.now(),
   };
 }

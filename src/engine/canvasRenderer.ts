@@ -40,14 +40,35 @@ function buildFilterString(clip: TimelineClip): {
   vignette: number;
   fade: number;
 } {
-  const preset = FILTER_PRESETS.find((f) => f.id === clip.filterId);
+  const adj = clip.adjustments;
+  const preset =
+    clip.filterId === 'none' ? undefined : FILTER_PRESETS.find((f) => f.id === clip.filterId);
+
+  // Fast path: skip array allocation when untouched
+  if (
+    (!preset || preset.cssFilter === 'none') &&
+    adj.brightness === 0 &&
+    adj.contrast === 0 &&
+    adj.saturation === 0 &&
+    adj.warmth === 0 &&
+    (!adj.hue || adj.hue === 0) &&
+    adj.blur === 0
+  ) {
+    return {
+      filter: 'none',
+      tintColor: preset?.tintColor,
+      tintAlpha: preset?.tintAlpha,
+      vignette: adj.vignette || 0,
+      fade: adj.fade || 0,
+    };
+  }
+
   const parts: string[] = [];
 
   if (preset && preset.cssFilter !== 'none') {
     parts.push(preset.cssFilter);
   }
 
-  const adj = clip.adjustments;
   if (adj.brightness !== 0) parts.push(`brightness(${(1 + adj.brightness / 100).toFixed(2)})`);
   if (adj.contrast !== 0) parts.push(`contrast(${(1 + adj.contrast / 100).toFixed(2)})`);
   if (adj.saturation !== 0) parts.push(`saturate(${(1 + adj.saturation / 100).toFixed(2)})`);
@@ -234,6 +255,162 @@ function drawVisualClip(
   }
 }
 
+function drawPipVisualClip(
+  ctx: CanvasRenderingContext2D,
+  clip: TimelineClip,
+  time: number,
+  width: number,
+  height: number,
+  mediaCache: MediaCache,
+  isSelected: boolean
+) {
+  const source =
+    clip.kind === 'video'
+      ? mediaCache.videos.get(clip.src || '')
+      : mediaCache.images.get(clip.src || '');
+
+  if (!source) return;
+
+  let srcW = 1280;
+  let srcH = 720;
+  if (source instanceof HTMLVideoElement) {
+    if (source.readyState < 2) return;
+    srcW = source.videoWidth || 1280;
+    srcH = source.videoHeight || 720;
+  } else {
+    if (!source.complete || source.naturalWidth === 0) return;
+    srcW = source.naturalWidth;
+    srcH = source.naturalHeight;
+  }
+
+  const localTime = Math.max(0, time - clip.start);
+  const trDur = Math.min(clip.transitionDuration || 0.45, clip.duration * 0.4);
+  const trP =
+    clip.transitionIn !== 'none' && trDur > 0.01 && localTime < trDur
+      ? easeOutCubic(localTime / trDur)
+      : 1;
+
+  let extraAlpha = 1;
+  let extraScale = 1;
+  let offsetX = 0;
+  let offsetY = 0;
+  let extraRot = 0;
+
+  if (trP < 1) {
+    switch (clip.transitionIn) {
+      case 'crossfade':
+      case 'fade-black':
+      case 'fade-white':
+      case 'flash-red':
+      case 'blur-dissolve':
+        extraAlpha = trP;
+        break;
+      case 'zoom-in':
+        extraAlpha = trP;
+        extraScale = 0.55 + 0.45 * trP;
+        break;
+      case 'zoom-out':
+        extraAlpha = trP;
+        extraScale = 1.45 - 0.45 * trP;
+        break;
+      case 'slide-left':
+        offsetX = width * 0.4 * (1 - trP);
+        extraAlpha = trP;
+        break;
+      case 'slide-right':
+        offsetX = -width * 0.4 * (1 - trP);
+        extraAlpha = trP;
+        break;
+      case 'slide-up':
+        offsetY = height * 0.35 * (1 - trP);
+        extraAlpha = trP;
+        break;
+      case 'slide-down':
+        offsetY = -height * 0.35 * (1 - trP);
+        extraAlpha = trP;
+        break;
+      case 'spin':
+        extraAlpha = trP;
+        extraScale = 0.7 + 0.3 * trP;
+        extraRot = -(1 - trP) * 40;
+        break;
+      default:
+        extraAlpha = trP;
+        break;
+    }
+  }
+
+  // Fit naturally inside canvas box before applying clip.scale
+  const srcRatio = srcW / srcH;
+  const baseShort = Math.min(width, height);
+  let drawW = baseShort;
+  let drawH = baseShort / srcRatio;
+  if (drawH > height * 0.92) {
+    drawH = height * 0.92;
+    drawW = drawH * srcRatio;
+  }
+
+  const { filter, tintColor, tintAlpha } = buildFilterString(clip);
+  const radius = ((clip.borderRadius ?? 22) / 1080) * Math.min(width, height);
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, clip.opacity * extraAlpha));
+  ctx.translate(clip.x * width + offsetX, clip.y * height + offsetY);
+  ctx.rotate(((clip.rotation + extraRot) * Math.PI) / 180);
+  const finalScale = clip.scale * extraScale;
+  ctx.scale(finalScale * (clip.flipH ? -1 : 1), finalScale * (clip.flipV ? -1 : 1));
+
+  // Subtle floating drop shadow for layered depth
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+  ctx.shadowBlur = Math.max(12, Math.min(width, height) * 0.028);
+  ctx.shadowOffsetY = Math.max(4, Math.min(width, height) * 0.008);
+  ctx.fillStyle = '#09090b';
+  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+  ctx.fill();
+  ctx.restore();
+
+  // Clip rounded corners and draw media
+  ctx.save();
+  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+  ctx.clip();
+
+  if (filter !== 'none') {
+    ctx.filter = filter;
+  }
+  ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.filter = 'none';
+
+  if (tintColor && tintAlpha) {
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = tintColor;
+    ctx.globalAlpha = tintAlpha * clip.opacity * extraAlpha * 2;
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+  }
+  ctx.restore();
+
+  // Clean hairline border around PiP frame + corner resize handle when selected
+  ctx.strokeStyle = isSelected ? '#f24957' : 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = isSelected ? Math.max(3, width * 0.004) : Math.max(1.5, width * 0.002);
+  if (isSelected) ctx.setLineDash([10, 6]);
+  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  if (isSelected) {
+    const handleR = Math.max(10, Math.min(width, height) * 0.018) / Math.max(0.35, finalScale);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#f24957';
+    ctx.lineWidth = Math.max(2.5, width * 0.003) / Math.max(0.35, finalScale);
+    ctx.beginPath();
+    ctx.arc(drawW / 2, drawH / 2, handleR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -389,7 +566,7 @@ function drawTextOverlay(
     ctx.fillText(line, textX, y);
   });
 
-  // Selection outline in preview
+  // Selection outline + bottom-right resize handle in preview
   if (isSelected) {
     ctx.shadowColor = 'transparent';
     ctx.shadowBlur = 0;
@@ -399,6 +576,15 @@ function drawTextOverlay(
     drawRoundedRect(ctx, -boxW / 2 - 10, -boxH / 2 - 10, boxW + 20, boxH + 20, 10);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    const handleR = Math.max(9, Math.min(width, height) * 0.016) / Math.max(0.35, clip.scale * animScale);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#f24957';
+    ctx.lineWidth = Math.max(2, width * 0.0025) / Math.max(0.35, clip.scale * animScale);
+    ctx.beginPath();
+    ctx.arc(boxW / 2 + 10, boxH / 2 + 10, handleR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
 
   ctx.restore();
@@ -430,24 +616,35 @@ function drawStickerOverlay(
     animScale = 1 + Math.sin(localTime * 5) * 0.06;
   }
 
-  const baseUnit = height * 0.054;
+  // Crisp pure icon-only sticker sizing (NO text labels rendered on video!)
+  const iconR = Math.min(width, height) * 0.095;
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
   ctx.translate(clip.x * width, clip.y * height);
   ctx.rotate((clip.rotation * Math.PI) / 180);
-  ctx.scale(clip.scale * animScale, clip.scale * animScale);
+  const finalScale = clip.scale * animScale;
+  ctx.scale(finalScale, finalScale);
 
-  let boundsW = baseUnit * 5.2;
-  let boundsH = baseUnit * 1.45;
+  let boundsW = iconR * 2.15;
+  let boundsH = iconR * 2.15;
+
+  // Soft elevation shadow so pure icons pop clearly over any video frame
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = Math.max(10, iconR * 0.25);
+  ctx.shadowOffsetY = Math.max(3, iconR * 0.08);
+  ctx.fillStyle = st.accentColor;
+  ctx.strokeStyle = st.accentColor;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
   if (st.stickerType === 'frame') {
     const fw = width * 0.86;
     const fh = height * 0.84;
-    const corner = baseUnit * 0.85;
+    const corner = Math.min(width, height) * 0.065;
     boundsW = fw;
     boundsH = fh;
     ctx.strokeStyle = st.accentColor;
-    ctx.lineWidth = Math.max(2.5, height * 0.003);
+    ctx.lineWidth = Math.max(3, height * 0.0042);
     const x1 = -fw / 2;
     const y1 = -fh / 2;
     const x2 = fw / 2;
@@ -466,204 +663,632 @@ function drawStickerOverlay(
       ctx.lineTo(cx, cy);
       ctx.stroke();
     });
-
-    ctx.font = `600 ${baseUnit * 0.42}px "JetBrains Mono", monospace`;
-    ctx.fillStyle = st.accentColor;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(st.label || '24 FPS · RAW', x1 + corner * 0.35, y1 + corner * 0.35);
-  } else {
-    ctx.font = `700 ${baseUnit * 0.46}px "Cairo", "IBM Plex Sans Arabic", sans-serif`;
-    const textW = ctx.measureText(st.label || '').width;
-    const iconSlot = baseUnit * 0.9;
-    boundsW = Math.max(baseUnit * 3.2, textW + iconSlot + baseUnit * 0.95);
-    boundsH = baseUnit * 1.25;
-
-    ctx.fillStyle =
-      st.stickerType === 'live' || st.stickerType === 'hot'
-        ? st.accentColor
-        : 'rgba(13, 12, 16, 0.86)';
-    ctx.strokeStyle = st.accentColor;
-    ctx.lineWidth = Math.max(2, height * 0.0024);
-    drawRoundedRect(ctx, -boundsW / 2, -boundsH / 2, boundsW, boundsH, boundsH * 0.28);
+  } else if (st.stickerType === 'redfox') {
+    // Bold geometric RED FOX emblem icon only
+    const r = iconR;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.92, -r * 0.88);
+    ctx.lineTo(-r * 0.26, -r * 0.28);
+    ctx.lineTo(r * 0.26, -r * 0.28);
+    ctx.lineTo(r * 0.92, -r * 0.88);
+    ctx.lineTo(r * 0.78, r * 0.18);
+    ctx.lineTo(0, r * 0.98);
+    ctx.lineTo(-r * 0.78, r * 0.18);
+    ctx.closePath();
     ctx.fill();
+    // Subtle inner geometric eyes/facets
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0b10';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.48, -r * 0.04);
+    ctx.lineTo(-r * 0.16, r * 0.08);
+    ctx.lineTo(-r * 0.36, r * 0.18);
+    ctx.closePath();
+    ctx.moveTo(r * 0.48, -r * 0.04);
+    ctx.lineTo(r * 0.16, r * 0.08);
+    ctx.lineTo(r * 0.36, r * 0.18);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'rec' || st.stickerType === 'live') {
+    const blink = Math.floor(time * 2.4) % 2 === 0 ? 1 : 0.35;
+    ctx.lineWidth = Math.max(3.5, iconR * 0.14);
+    ctx.beginPath();
+    ctx.arc(0, 0, iconR * 0.82, 0, Math.PI * 2);
     ctx.stroke();
-
-    const gx = -boundsW / 2 + baseUnit * 0.62;
-    const iconColor =
-      st.stickerType === 'live' || st.stickerType === 'hot' ? '#ffffff' : st.accentColor;
-    ctx.fillStyle = iconColor;
-    ctx.strokeStyle = iconColor;
-
-    if (st.stickerType === 'rec' || st.stickerType === 'live') {
-      const blink = Math.floor(time * 2.4) % 2 === 0 ? 1 : 0.3;
-      ctx.save();
-      ctx.globalAlpha *= blink;
-      ctx.beginPath();
-      ctx.arc(gx, 0, baseUnit * 0.2, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    } else if (st.stickerType === 'redfox') {
-      // Sharp geometric fox head glyph
-      const r = baseUnit * 0.28;
-      ctx.beginPath();
-      ctx.moveTo(gx - r, -r * 0.9);
-      ctx.lineTo(gx - r * 0.25, -r * 0.25);
-      ctx.lineTo(gx + r * 0.25, -r * 0.25);
-      ctx.lineTo(gx + r, -r * 0.9);
-      ctx.lineTo(gx + r * 0.8, r * 0.15);
-      ctx.lineTo(gx, r);
-      ctx.lineTo(gx - r * 0.8, r * 0.15);
-      ctx.closePath();
-      ctx.fill();
-    } else if (st.stickerType === 'location') {
-      ctx.beginPath();
-      ctx.arc(gx, -baseUnit * 0.08, baseUnit * 0.2, Math.PI, 0);
-      ctx.lineTo(gx, baseUnit * 0.28);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = '#0d0e11';
-      ctx.beginPath();
-      ctx.arc(gx, -baseUnit * 0.08, baseUnit * 0.075, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (st.stickerType === 'heart') {
-      const r = baseUnit * 0.14;
-      ctx.beginPath();
-      ctx.moveTo(gx, r * 1.6);
-      ctx.bezierCurveTo(gx - r * 2.2, r * 0.2, gx - r * 2.0, -r * 1.8, gx, -r * 0.5);
-      ctx.bezierCurveTo(gx + r * 2.0, -r * 1.8, gx + r * 2.2, r * 0.2, gx, r * 1.6);
-      ctx.fill();
-    } else if (st.stickerType === 'star' || st.stickerType === 'sparkle') {
-      const spikes = st.stickerType === 'sparkle' ? 4 : 5;
-      const outerR = baseUnit * 0.26;
-      const innerR = baseUnit * (st.stickerType === 'sparkle' ? 0.08 : 0.11);
-      ctx.beginPath();
-      for (let i = 0; i < spikes * 2; i++) {
-        const rad = i % 2 === 0 ? outerR : innerR;
-        const ang = (i * Math.PI) / spikes - Math.PI / 2;
-        const px = gx + Math.cos(ang) * rad;
-        const py = Math.sin(ang) * rad;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.fill();
-    } else if (st.stickerType === 'crown') {
-      const r = baseUnit * 0.26;
-      ctx.beginPath();
-      ctx.moveTo(gx - r, r * 0.7);
-      ctx.lineTo(gx - r, -r * 0.5);
-      ctx.lineTo(gx - r * 0.4, r * 0.1);
-      ctx.lineTo(gx, -r * 0.75);
-      ctx.lineTo(gx + r * 0.4, r * 0.1);
-      ctx.lineTo(gx + r, -r * 0.5);
-      ctx.lineTo(gx + r, r * 0.7);
-      ctx.closePath();
-      ctx.fill();
-    } else if (st.stickerType === 'lightning') {
-      const r = baseUnit * 0.28;
-      ctx.beginPath();
-      ctx.moveTo(gx + r * 0.15, -r);
-      ctx.lineTo(gx - r * 0.65, r * 0.08);
-      ctx.lineTo(gx - r * 0.05, r * 0.08);
-      ctx.lineTo(gx - r * 0.25, r);
-      ctx.lineTo(gx + r * 0.65, -r * 0.12);
-      ctx.lineTo(gx + r * 0.05, -r * 0.12);
-      ctx.closePath();
-      ctx.fill();
-    } else if (st.stickerType === 'fire' || st.stickerType === 'hot') {
-      const r = baseUnit * 0.26;
-      ctx.beginPath();
-      ctx.moveTo(gx, -r);
-      ctx.bezierCurveTo(gx + r * 0.9, -r * 0.2, gx + r * 0.75, r * 0.9, gx, r);
-      ctx.bezierCurveTo(gx - r * 0.75, r * 0.9, gx - r * 0.9, -r * 0.2, gx, -r);
-      ctx.fill();
-    } else if (st.stickerType === 'verified') {
-      ctx.beginPath();
-      ctx.arc(gx, 0, baseUnit * 0.25, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = Math.max(2, height * 0.0025);
-      ctx.beginPath();
-      ctx.moveTo(gx - baseUnit * 0.1, 0);
-      ctx.lineTo(gx - baseUnit * 0.02, baseUnit * 0.09);
-      ctx.lineTo(gx + baseUnit * 0.12, -baseUnit * 0.09);
-      ctx.stroke();
-    } else if (st.stickerType === 'bell') {
-      const r = baseUnit * 0.24;
-      ctx.beginPath();
-      ctx.arc(gx, -r * 0.1, r * 0.7, Math.PI, 0);
-      ctx.lineTo(gx + r * 0.9, r * 0.65);
-      ctx.lineTo(gx - r * 0.9, r * 0.65);
-      ctx.closePath();
-      ctx.fill();
-      ctx.beginPath();
-      ctx.arc(gx, r * 0.85, r * 0.22, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (st.stickerType === 'music') {
-      const r = baseUnit * 0.24;
-      ctx.lineWidth = Math.max(2.2, height * 0.0028);
-      ctx.beginPath();
-      ctx.moveTo(gx - r * 0.2, r * 0.6);
-      ctx.lineTo(gx - r * 0.2, -r * 0.7);
-      ctx.lineTo(gx + r * 0.65, -r * 0.9);
-      ctx.lineTo(gx + r * 0.65, r * 0.35);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(gx - r * 0.4, r * 0.6, r * 0.26, 0, Math.PI * 2);
-      ctx.arc(gx + r * 0.45, r * 0.35, r * 0.26, 0, Math.PI * 2);
-      ctx.fill();
-    } else if (st.stickerType === 'like') {
-      const r = baseUnit * 0.24;
-      drawRoundedRect(ctx, gx - r * 0.7, -r * 0.2, r * 1.4, r * 1.0, r * 0.25);
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(gx - r * 0.2, -r * 0.2);
-      ctx.lineTo(gx + r * 0.1, -r * 0.95);
-      ctx.lineTo(gx + r * 0.45, -r * 0.2);
-      ctx.closePath();
-      ctx.fill();
-    } else if (st.stickerType === 'trophy') {
-      const r = baseUnit * 0.24;
-      ctx.beginPath();
-      ctx.moveTo(gx - r * 0.75, -r * 0.8);
-      ctx.lineTo(gx + r * 0.75, -r * 0.8);
-      ctx.quadraticCurveTo(gx + r * 0.6, r * 0.35, gx, r * 0.45);
-      ctx.quadraticCurveTo(gx - r * 0.6, r * 0.35, gx - r * 0.75, -r * 0.8);
-      ctx.fill();
-      ctx.fillRect(gx - r * 0.45, r * 0.55, r * 0.9, r * 0.28);
-    } else if (st.stickerType === 'arrow') {
-      ctx.lineWidth = Math.max(2.5, height * 0.003);
-      ctx.beginPath();
-      ctx.moveTo(gx - baseUnit * 0.22, 0);
-      ctx.lineTo(gx + baseUnit * 0.2, 0);
-      ctx.moveTo(gx + baseUnit * 0.05, -baseUnit * 0.16);
-      ctx.lineTo(gx + baseUnit * 0.22, 0);
-      ctx.lineTo(gx + baseUnit * 0.05, baseUnit * 0.16);
-      ctx.stroke();
-    } else {
-      // Subscribe / NEW play triangle
-      ctx.beginPath();
-      ctx.moveTo(gx - baseUnit * 0.14, -baseUnit * 0.2);
-      ctx.lineTo(gx + baseUnit * 0.24, 0);
-      ctx.lineTo(gx - baseUnit * 0.14, baseUnit * 0.2);
-      ctx.closePath();
-      ctx.fill();
-    }
-
+    ctx.save();
+    ctx.globalAlpha *= blink;
+    ctx.beginPath();
+    ctx.arc(0, 0, iconR * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (st.stickerType === 'subscribe') {
+    const w = iconR * 1.9;
+    const h = iconR * 1.32;
+    boundsW = w * 1.1;
+    boundsH = h * 1.1;
+    drawRoundedRect(ctx, -w / 2, -h / 2, w, h, h * 0.28);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
     ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'left';
+    ctx.beginPath();
+    ctx.moveTo(-iconR * 0.24, -iconR * 0.34);
+    ctx.lineTo(iconR * 0.42, 0);
+    ctx.lineTo(-iconR * 0.24, iconR * 0.34);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'like') {
+    const r = iconR * 0.92;
+    // Cuff on left
+    drawRoundedRect(ctx, -r * 0.92, -r * 0.1, r * 0.38, r * 0.98, r * 0.12);
+    ctx.fill();
+    // Thumb & hand
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.4, -r * 0.08);
+    ctx.lineTo(-r * 0.05, -r * 0.92);
+    ctx.quadraticCurveTo(r * 0.24, -r * 0.92, r * 0.2, -r * 0.45);
+    ctx.lineTo(r * 0.18, -r * 0.15);
+    ctx.lineTo(r * 0.72, -r * 0.15);
+    ctx.quadraticCurveTo(r * 0.98, -r * 0.15, r * 0.92, r * 0.15);
+    ctx.lineTo(r * 0.78, r * 0.72);
+    ctx.quadraticCurveTo(r * 0.72, r * 0.9, r * 0.46, r * 0.9);
+    ctx.lineTo(-r * 0.4, r * 0.9);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'bell') {
+    const r = iconR * 0.88;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.16, r * 0.62, Math.PI, 0);
+    ctx.lineTo(r * 0.78, r * 0.56);
+    ctx.lineTo(-r * 0.78, r * 0.56);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, r * 0.82, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'verified') {
+    ctx.beginPath();
+    ctx.arc(0, 0, iconR * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(4, iconR * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(-iconR * 0.34, iconR * 0.02);
+    ctx.lineTo(-iconR * 0.08, iconR * 0.28);
+    ctx.lineTo(iconR * 0.38, -iconR * 0.26);
+    ctx.stroke();
+  } else if (st.stickerType === 'location') {
+    const r = iconR * 0.88;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.22, r * 0.65, Math.PI * 0.85, Math.PI * 0.15, false);
+    ctx.lineTo(0, r * 0.96);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.22, r * 0.25, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'heart') {
+    const r = iconR * 0.48;
+    ctx.beginPath();
+    ctx.moveTo(0, r * 1.75);
+    ctx.bezierCurveTo(-r * 2.25, r * 0.28, -r * 2.1, -r * 1.8, 0, -r * 0.52);
+    ctx.bezierCurveTo(r * 2.1, -r * 1.8, r * 2.25, r * 0.28, 0, r * 1.75);
+    ctx.fill();
+  } else if (st.stickerType === 'star' || st.stickerType === 'sparkle' || st.stickerType === 'new-tag') {
+    const spikes = st.stickerType === 'sparkle' ? 4 : st.stickerType === 'new-tag' ? 10 : 5;
+    const outerR = iconR * 0.92;
+    const innerR = iconR * (st.stickerType === 'sparkle' ? 0.28 : st.stickerType === 'new-tag' ? 0.62 : 0.42);
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const ang = (i * Math.PI) / spikes - Math.PI / 2;
+      const px = Math.cos(ang) * rad;
+      const py = Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'crown') {
+    const r = iconR * 0.92;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.92, r * 0.65);
+    ctx.lineTo(-r * 0.92, -r * 0.45);
+    ctx.lineTo(-r * 0.38, r * 0.08);
+    ctx.lineTo(0, -r * 0.72);
+    ctx.lineTo(r * 0.38, r * 0.08);
+    ctx.lineTo(r * 0.92, -r * 0.45);
+    ctx.lineTo(r * 0.92, r * 0.65);
+    ctx.closePath();
+    ctx.fill();
+    drawRoundedRect(ctx, -r * 0.92, r * 0.74, r * 1.84, r * 0.2, r * 0.08);
+    ctx.fill();
+  } else if (st.stickerType === 'lightning') {
+    const r = iconR * 0.96;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.16, -r);
+    ctx.lineTo(-r * 0.68, r * 0.08);
+    ctx.lineTo(-r * 0.06, r * 0.08);
+    ctx.lineTo(-r * 0.26, r);
+    ctx.lineTo(r * 0.68, -r * 0.12);
+    ctx.lineTo(r * 0.06, -r * 0.12);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'fire' || st.stickerType === 'hot') {
+    const r = iconR * 0.95;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.bezierCurveTo(r * 0.95, -r * 0.15, r * 0.78, r * 0.95, 0, r);
+    ctx.bezierCurveTo(-r * 0.78, r * 0.95, -r * 0.95, -r * 0.15, 0, -r);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.22);
+    ctx.bezierCurveTo(r * 0.42, r * 0.18, r * 0.36, r * 0.74, 0, r * 0.78);
+    ctx.bezierCurveTo(-r * 0.36, r * 0.74, -r * 0.42, r * 0.18, 0, -r * 0.22);
+    ctx.fill();
+  } else if (st.stickerType === 'music') {
+    const r = iconR * 0.86;
+    ctx.lineWidth = Math.max(4, iconR * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.25, r * 0.6);
+    ctx.lineTo(-r * 0.25, -r * 0.65);
+    ctx.lineTo(r * 0.68, -r * 0.88);
+    ctx.lineTo(r * 0.68, r * 0.35);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(-r * 0.48, r * 0.6, r * 0.28, 0, Math.PI * 2);
+    ctx.arc(r * 0.44, r * 0.35, r * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'trophy') {
+    const r = iconR * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.76, -r * 0.8);
+    ctx.lineTo(r * 0.76, -r * 0.8);
+    ctx.quadraticCurveTo(r * 0.6, r * 0.35, 0, r * 0.45);
+    ctx.quadraticCurveTo(-r * 0.6, r * 0.35, -r * 0.76, -r * 0.8);
+    ctx.fill();
+    ctx.fillRect(-r * 0.12, r * 0.38, r * 0.24, r * 0.3);
+    drawRoundedRect(ctx, -r * 0.5, r * 0.64, r, r * 0.24, r * 0.08);
+    ctx.fill();
+  } else if (st.stickerType === 'arrow') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(5, iconR * 0.2);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.85, 0);
+    ctx.lineTo(r * 0.75, 0);
+    ctx.moveTo(r * 0.15, -r * 0.55);
+    ctx.lineTo(r * 0.8, 0);
+    ctx.lineTo(r * 0.15, r * 0.55);
+    ctx.stroke();
+  } else if (st.stickerType === 'arrow-up') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(5, iconR * 0.2);
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.85);
+    ctx.lineTo(0, -r * 0.75);
+    ctx.moveTo(-r * 0.55, -r * 0.15);
+    ctx.lineTo(0, -r * 0.8);
+    ctx.lineTo(r * 0.55, -r * 0.15);
+    ctx.stroke();
+  } else if (st.stickerType === 'arrow-down') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(5, iconR * 0.2);
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.85);
+    ctx.lineTo(0, r * 0.75);
+    ctx.moveTo(-r * 0.55, r * 0.15);
+    ctx.lineTo(0, r * 0.8);
+    ctx.lineTo(r * 0.55, r * 0.15);
+    ctx.stroke();
+  } else if (st.stickerType === 'arrow-curved') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(5, iconR * 0.18);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.75, r * 0.7);
+    ctx.quadraticCurveTo(-r * 0.45, -r * 0.65, r * 0.75, -r * 0.5);
+    ctx.moveTo(r * 0.2, -r * 0.9);
+    ctx.lineTo(r * 0.78, -r * 0.5);
+    ctx.lineTo(r * 0.28, -r * 0.05);
+    ctx.stroke();
+  } else if (st.stickerType === 'target') {
+    const r = iconR * 0.9;
+    ctx.lineWidth = Math.max(3.5, iconR * 0.13);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.82, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.4, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.lineTo(0, -r * 0.58);
+    ctx.moveTo(0, r * 0.58);
+    ctx.lineTo(0, r);
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(-r * 0.58, 0);
+    ctx.moveTo(r * 0.58, 0);
+    ctx.lineTo(r, 0);
+    ctx.stroke();
+  } else if (st.stickerType === 'circle-mark') {
+    const r = iconR * 1.1;
+    boundsW = r * 2.2;
+    boundsH = r * 1.8;
+    ctx.lineWidth = Math.max(5, iconR * 0.18);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r, r * 0.78, -0.14, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (st.stickerType === 'pointer-hand') {
+    const r = iconR * 0.95;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.55, -r * 0.85);
+    ctx.lineTo(r * 0.85, r * 0.02);
+    ctx.lineTo(r * 0.15, r * 0.22);
+    ctx.lineTo(-r * 0.12, r * 0.88);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'dislike') {
+    ctx.save();
+    ctx.scale(1, -1);
+    const r = iconR * 0.92;
+    drawRoundedRect(ctx, -r * 0.92, -r * 0.1, r * 0.38, r * 0.98, r * 0.12);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.4, -r * 0.08);
+    ctx.lineTo(-r * 0.05, -r * 0.92);
+    ctx.quadraticCurveTo(r * 0.24, -r * 0.92, r * 0.2, -r * 0.45);
+    ctx.lineTo(r * 0.18, -r * 0.15);
+    ctx.lineTo(r * 0.72, -r * 0.15);
+    ctx.quadraticCurveTo(r * 0.98, -r * 0.15, r * 0.92, r * 0.15);
+    ctx.lineTo(r * 0.78, r * 0.72);
+    ctx.quadraticCurveTo(r * 0.72, r * 0.9, r * 0.46, r * 0.9);
+    ctx.lineTo(-r * 0.4, r * 0.9);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  } else if (st.stickerType === 'comment') {
+    const r = iconR * 0.9;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.05, r * 0.82, Math.PI * 0.75, Math.PI * 2.55);
+    ctx.lineTo(-r * 0.88, r * 0.88);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    [-0.36, 0, 0.36].forEach((dx) => {
+      ctx.beginPath();
+      ctx.arc(dx * r, -r * 0.05, r * 0.11, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  } else if (st.stickerType === 'share') {
+    const r = iconR * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.15, -r * 0.75);
+    ctx.lineTo(r * 0.9, -r * 0.05);
+    ctx.lineTo(r * 0.15, r * 0.65);
+    ctx.lineTo(r * 0.15, r * 0.22);
+    ctx.quadraticCurveTo(-r * 0.48, r * 0.2, -r * 0.85, r * 0.8);
+    ctx.quadraticCurveTo(-r * 0.72, -r * 0.25, r * 0.15, -r * 0.32);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'bookmark') {
+    const r = iconR * 0.88;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.62, -r * 0.9);
+    ctx.lineTo(r * 0.62, -r * 0.9);
+    ctx.lineTo(r * 0.62, r * 0.9);
+    ctx.lineTo(0, r * 0.42);
+    ctx.lineTo(-r * 0.62, r * 0.9);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'eye-views') {
+    const r = iconR * 0.96;
+    ctx.lineWidth = Math.max(4, iconR * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.quadraticCurveTo(0, -r * 0.95, r, 0);
+    ctx.quadraticCurveTo(0, r * 0.95, -r, 0);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.34, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'play-btn') {
+    ctx.beginPath();
+    ctx.arc(0, 0, iconR * 0.88, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(-iconR * 0.22, -iconR * 0.38);
+    ctx.lineTo(iconR * 0.44, 0);
+    ctx.lineTo(-iconR * 0.22, iconR * 0.38);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'pause-btn') {
+    ctx.lineWidth = Math.max(4, iconR * 0.15);
+    ctx.beginPath();
+    ctx.arc(0, 0, iconR * 0.88, 0, Math.PI * 2);
+    ctx.stroke();
+    drawRoundedRect(ctx, -iconR * 0.34, -iconR * 0.4, iconR * 0.24, iconR * 0.8, iconR * 0.08);
+    ctx.fill();
+    drawRoundedRect(ctx, iconR * 0.1, -iconR * 0.4, iconR * 0.24, iconR * 0.8, iconR * 0.08);
+    ctx.fill();
+  } else if (st.stickerType === 'clapper') {
+    const r = iconR * 0.9;
+    drawRoundedRect(ctx, -r * 0.85, -r * 0.15, r * 1.7, r * 0.95, r * 0.14);
+    ctx.fill();
+    ctx.save();
+    ctx.rotate(-0.2);
+    drawRoundedRect(ctx, -r * 0.85, -r * 0.65, r * 1.7, r * 0.36, r * 0.1);
+    ctx.fill();
+    ctx.restore();
+  } else if (st.stickerType === 'camera') {
+    const r = iconR * 0.92;
+    drawRoundedRect(ctx, -r * 0.9, -r * 0.48, r * 1.8, r * 1.2, r * 0.2);
+    ctx.fill();
+    drawRoundedRect(ctx, -r * 0.4, -r * 0.75, r * 0.8, r * 0.32, r * 0.1);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    ctx.beginPath();
+    ctx.arc(0, r * 0.12, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'mic') {
+    const r = iconR * 0.88;
+    ctx.lineWidth = Math.max(4, iconR * 0.14);
+    drawRoundedRect(ctx, -r * 0.34, -r * 0.9, r * 0.68, r * 1.05, r * 0.34);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.08, r * 0.62, 0.1 * Math.PI, 0.9 * Math.PI);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.54);
+    ctx.lineTo(0, r * 0.92);
+    ctx.moveTo(-r * 0.38, r * 0.92);
+    ctx.lineTo(r * 0.38, r * 0.92);
+    ctx.stroke();
+  } else if (st.stickerType === 'headphones') {
+    const r = iconR * 0.9;
+    ctx.lineWidth = Math.max(4.5, iconR * 0.16);
+    ctx.beginPath();
+    ctx.arc(0, r * 0.05, r * 0.76, Math.PI, 0);
+    ctx.stroke();
+    drawRoundedRect(ctx, -r * 0.92, r * 0.02, r * 0.36, r * 0.72, r * 0.16);
+    ctx.fill();
+    drawRoundedRect(ctx, r * 0.56, r * 0.02, r * 0.36, r * 0.72, r * 0.16);
+    ctx.fill();
+  } else if (st.stickerType === 'volume-mute') {
+    const r = iconR * 0.9;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.85, -r * 0.32);
+    ctx.lineTo(-r * 0.35, -r * 0.32);
+    ctx.lineTo(r * 0.15, -r * 0.78);
+    ctx.lineTo(r * 0.15, r * 0.78);
+    ctx.lineTo(-r * 0.35, r * 0.32);
+    ctx.lineTo(-r * 0.85, r * 0.32);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = Math.max(4.5, iconR * 0.16);
+    ctx.beginPath();
+    ctx.moveTo(r * 0.42, -r * 0.32);
+    ctx.lineTo(r * 0.95, r * 0.32);
+    ctx.moveTo(r * 0.95, -r * 0.32);
+    ctx.lineTo(r * 0.42, r * 0.32);
+    ctx.stroke();
+  } else if (st.stickerType === 'timer') {
+    const r = iconR * 0.88;
+    ctx.lineWidth = Math.max(4, iconR * 0.15);
+    ctx.beginPath();
+    ctx.arc(0, r * 0.12, r * 0.74, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, r * 0.12);
+    ctx.lineTo(0, -r * 0.32);
+    ctx.moveTo(-r * 0.28, -r * 0.85);
+    ctx.lineTo(r * 0.28, -r * 0.85);
+    ctx.moveTo(0, -r * 0.85);
+    ctx.lineTo(0, -r * 0.62);
+    ctx.stroke();
+  } else if (st.stickerType === 'battery-low') {
+    const r = iconR * 0.95;
+    boundsW = r * 2.2;
+    boundsH = r * 1.4;
+    ctx.lineWidth = Math.max(4, iconR * 0.14);
+    drawRoundedRect(ctx, -r * 0.95, -r * 0.5, r * 1.68, r, r * 0.18);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(r * 0.92, -r * 0.22);
+    ctx.lineTo(r * 0.92, r * 0.22);
+    ctx.stroke();
+    drawRoundedRect(ctx, -r * 0.74, -r * 0.28, r * 0.36, r * 0.56, r * 0.06);
+    ctx.fill();
+  } else if (st.stickerType === 'wifi') {
+    const r = iconR * 0.9;
+    ctx.lineWidth = Math.max(4.5, iconR * 0.16);
+    [0.88, 0.56, 0.28].forEach((mult) => {
+      ctx.beginPath();
+      ctx.arc(0, r * 0.55, r * mult * 1.15, Math.PI * 1.22, Math.PI * 1.78);
+      ctx.stroke();
+    });
+    ctx.beginPath();
+    ctx.arc(0, r * 0.68, r * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'check-green') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(6, iconR * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.75, r * 0.05);
+    ctx.lineTo(-r * 0.2, r * 0.62);
+    ctx.lineTo(r * 0.82, -r * 0.58);
+    ctx.stroke();
+  } else if (st.stickerType === 'red-x') {
+    const r = iconR * 0.82;
+    ctx.lineWidth = Math.max(6, iconR * 0.24);
+    ctx.beginPath();
+    ctx.moveTo(-r, -r);
+    ctx.lineTo(r, r);
+    ctx.moveTo(r, -r);
+    ctx.lineTo(-r, r);
+    ctx.stroke();
+  } else if (st.stickerType === 'warning') {
+    const r = iconR * 0.94;
+    ctx.beginPath();
+    ctx.moveTo(0, -r * 0.9);
+    ctx.lineTo(r * 0.95, r * 0.8);
+    ctx.lineTo(-r * 0.95, r * 0.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    drawRoundedRect(ctx, -r * 0.11, -r * 0.34, r * 0.22, r * 0.66, r * 0.1);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, r * 0.54, r * 0.13, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'stop-sign') {
+    const r = iconR * 0.86;
+    ctx.lineWidth = Math.max(5.5, iconR * 0.2);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.7, -r * 0.7);
+    ctx.lineTo(r * 0.7, r * 0.7);
+    ctx.stroke();
+  } else if (st.stickerType === 'skull') {
+    const r = iconR * 0.9;
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.12, r * 0.78, Math.PI * 0.8, Math.PI * 0.2, false);
+    ctx.lineTo(r * 0.44, r * 0.82);
+    ctx.lineTo(-r * 0.44, r * 0.82);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    ctx.beginPath();
+    ctx.arc(-r * 0.3, -r * 0.08, r * 0.22, 0, Math.PI * 2);
+    ctx.arc(r * 0.3, -r * 0.08, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-r * 0.16, r * 0.48, r * 0.09, r * 0.34);
+    ctx.fillRect(r * 0.07, r * 0.48, r * 0.09, r * 0.34);
+  } else if (st.stickerType === 'cool-shades') {
+    const r = iconR * 1.05;
+    boundsW = r * 2.2;
+    boundsH = r * 1.1;
+    drawRoundedRect(ctx, -r * 0.98, -r * 0.34, r * 1.96, r * 0.22, r * 0.06);
+    ctx.fill();
+    drawRoundedRect(ctx, -r * 0.9, -r * 0.2, r * 0.78, r * 0.62, r * 0.22);
+    ctx.fill();
+    drawRoundedRect(ctx, r * 0.12, -r * 0.2, r * 0.78, r * 0.62, r * 0.22);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    drawRoundedRect(ctx, -r * 0.8, -r * 0.1, r * 0.58, r * 0.42, r * 0.14);
+    ctx.fill();
+    drawRoundedRect(ctx, r * 0.22, -r * 0.1, r * 0.58, r * 0.42, r * 0.14);
+    ctx.fill();
+  } else if (st.stickerType === 'exclamation') {
+    const r = iconR * 0.95;
+    drawRoundedRect(ctx, -r * 0.18, -r * 0.9, r * 0.36, r * 1.16, r * 0.18);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(0, r * 0.65, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'question') {
+    const r = iconR * 0.92;
+    ctx.lineWidth = Math.max(5.5, iconR * 0.22);
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.35, r * 0.38, Math.PI, Math.PI * 0.35);
+    ctx.quadraticCurveTo(0, r * 0.12, 0, r * 0.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, r * 0.72, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (st.stickerType === 'hundred') {
+    const r = iconR * 0.96;
+    ctx.font = `900 ${Math.round(r * 1.05)}px "Montserrat", sans-serif`;
+    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(st.label, gx + baseUnit * 0.48, 0);
+    ctx.fillText('100', 0, -r * 0.12);
+    ctx.lineWidth = Math.max(4, iconR * 0.14);
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.78, r * 0.5);
+    ctx.lineTo(r * 0.78, r * 0.5);
+    ctx.moveTo(-r * 0.6, r * 0.78);
+    ctx.lineTo(r * 0.6, r * 0.78);
+    ctx.stroke();
+  } else if (st.stickerType === 'diamond') {
+    const r = iconR * 0.92;
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.55, -r * 0.75);
+    ctx.lineTo(r * 0.55, -r * 0.75);
+    ctx.lineTo(r * 0.95, -r * 0.2);
+    ctx.lineTo(0, r * 0.92);
+    ctx.lineTo(-r * 0.95, -r * 0.2);
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'rocket') {
+    const r = iconR * 0.95;
+    ctx.save();
+    ctx.rotate(Math.PI / 4);
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r * 0.56, -r * 0.2, r * 0.38, r * 0.62);
+    ctx.lineTo(-r * 0.38, r * 0.62);
+    ctx.quadraticCurveTo(-r * 0.56, -r * 0.2, 0, -r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#0d0e11';
+    ctx.beginPath();
+    ctx.arc(0, -r * 0.16, r * 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (st.stickerType === 'boom') {
+    const spikes = 11;
+    const outerR = iconR * 0.98;
+    const innerR = iconR * 0.52;
+    ctx.beginPath();
+    for (let i = 0; i < spikes * 2; i++) {
+      const rad = i % 2 === 0 ? outerR : innerR;
+      const ang = (i * Math.PI) / spikes - Math.PI / 2;
+      const px = Math.cos(ang) * rad;
+      const py = Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+  } else if (st.stickerType === 'dollar') {
+    const r = iconR * 1.05;
+    ctx.font = `900 ${Math.round(r * 1.65)}px "Montserrat", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('$', 0, r * 0.06);
   }
 
+  // Dashed selection frame + interactive bottom-right corner resize handle
   if (isSelected) {
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
     ctx.strokeStyle = '#f24957';
-    ctx.lineWidth = Math.max(2, width * 0.0022);
-    ctx.setLineDash([8, 6]);
-    drawRoundedRect(ctx, -boundsW / 2 - 10, -boundsH / 2 - 10, boundsW + 20, boundsH + 20, 10);
+    ctx.lineWidth = Math.max(2, width * 0.0024) / Math.max(0.35, finalScale);
+    ctx.setLineDash([8 / Math.max(0.35, finalScale), 6 / Math.max(0.35, finalScale)]);
+    drawRoundedRect(ctx, -boundsW / 2 - 10, -boundsH / 2 - 10, boundsW + 20, boundsH + 20, 12);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    const handleR = Math.max(10, Math.min(width, height) * 0.018) / Math.max(0.35, finalScale);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#f24957';
+    ctx.lineWidth = Math.max(2.5, width * 0.003) / Math.max(0.35, finalScale);
+    ctx.beginPath();
+    ctx.arc(boundsW / 2 + 10, boundsH / 2 + 10, handleR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
   }
 
   ctx.restore();
@@ -678,11 +1303,14 @@ export function renderFrameToCanvas(
   mediaCache: MediaCache,
   options: RenderOptions = {}
 ): void {
-  ctx.clearRect(0, 0, width, height);
+  // GPU-friendly smoothing quality: medium in live preview for high FPS, high during export
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = options.isExporting ? 'high' : 'medium';
+
   ctx.fillStyle = '#07080a';
   ctx.fillRect(0, 0, width, height);
 
-  // 1. Render main Video/Photo track with 15 transitions
+  // 1. Render main Video/Photo track with 22 smooth transitions
   if (!project.tracks.video.hidden) {
     const videoClips = project.clips
       .filter((c) => c.track === 'video')
@@ -713,17 +1341,25 @@ export function renderFrameToCanvas(
           } else {
             drawVisualClip(ctx, current, time, width, height, mediaCache, prev ? (p - 0.5) * 2 : p);
           }
-        } else if (tr === 'fade-white') {
+        } else if (tr === 'fade-white' || tr === 'flash-red') {
+          const flashRgb = tr === 'flash-red' ? '230,57,70' : '255,255,255';
           if (p < 0.5 && prev) {
             drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
-            ctx.fillStyle = `rgba(255,255,255,${(p * 2).toFixed(2)})`;
+            ctx.fillStyle = `rgba(${flashRgb},${(p * 2).toFixed(2)})`;
             ctx.fillRect(0, 0, width, height);
           } else {
             drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
             const flashAlpha = prev ? Math.max(0, 1 - (p - 0.5) * 2) : Math.max(0, 1 - p);
-            ctx.fillStyle = `rgba(255,255,255,${flashAlpha.toFixed(2)})`;
+            ctx.fillStyle = `rgba(${flashRgb},${flashAlpha.toFixed(2)})`;
             ctx.fillRect(0, 0, width, height);
           }
+        } else if (tr === 'blur-dissolve') {
+          const blurPx = Math.sin(p * Math.PI) * (options.isExporting ? 16 : 9);
+          ctx.save();
+          if (blurPx > 0.5) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + (1 - p) * 0.05);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1.05 - p * 0.05);
+          ctx.restore();
         } else if (tr === 'slide-left') {
           if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, -width * p, 0);
           drawVisualClip(ctx, current, time, width, height, mediaCache, 1, width * (1 - p), 0);
@@ -758,12 +1394,67 @@ export function renderFrameToCanvas(
           ctx.clip();
           drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
           ctx.restore();
+        } else if (tr === 'wipe-diagonal') {
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          const span = (width + height) * p;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(0, 0);
+          ctx.lineTo(span, 0);
+          ctx.lineTo(0, span);
+          ctx.closePath();
+          ctx.clip();
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          ctx.restore();
         } else if (tr === 'circle-open') {
           if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
           const maxR = Math.hypot(width, height) * 0.55;
           ctx.save();
           ctx.beginPath();
           ctx.arc(width / 2, height / 2, maxR * p, 0, Math.PI * 2);
+          ctx.clip();
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          ctx.restore();
+        } else if (tr === 'diamond-open') {
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          const r = (width + height) * 0.55 * p;
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(width / 2, height / 2 - r);
+          ctx.lineTo(width / 2 + r, height / 2);
+          ctx.lineTo(width / 2, height / 2 + r);
+          ctx.lineTo(width / 2 - r, height / 2);
+          ctx.closePath();
+          ctx.clip();
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          ctx.restore();
+        } else if (tr === 'split-h') {
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          const halfW = (width / 2) * p;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(width / 2 - halfW, 0, halfW * 2, height);
+          ctx.clip();
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          ctx.restore();
+        } else if (tr === 'split-v') {
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          const halfH = (height / 2) * p;
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, height / 2 - halfH, width, halfH * 2);
+          ctx.clip();
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          ctx.restore();
+        } else if (tr === 'blinds') {
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          const stripes = 6;
+          const stripeW = width / stripes;
+          ctx.save();
+          ctx.beginPath();
+          for (let i = 0; i < stripes; i++) {
+            ctx.rect(i * stripeW, 0, stripeW * p, height);
+          }
           ctx.clip();
           drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
           ctx.restore();
@@ -777,13 +1468,12 @@ export function renderFrameToCanvas(
           } else {
             drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -jitter, 0);
           }
-          // Horizontal RGB glitch bars
           ctx.save();
           ctx.globalAlpha = 0.28 * (1 - p);
           ctx.fillStyle = '#f24957';
-          ctx.fillRect(0, ((localTime * 800) % height), width, height * 0.06);
+          ctx.fillRect(0, (localTime * 800) % height, width, height * 0.06);
           ctx.fillStyle = '#38bdf8';
-          ctx.fillRect(0, ((localTime * 1150 + 200) % height), width, height * 0.04);
+          ctx.fillRect(0, (localTime * 1150 + 200) % height, width, height * 0.04);
           ctx.restore();
         } else {
           drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
@@ -794,7 +1484,19 @@ export function renderFrameToCanvas(
     }
   }
 
-  // 2. Render Overlay track (Text & Stickers)
+  // 2. Render PiP (Picture-in-Picture / Multi-Lane Video Layers V2, V3, V4... stacked by laneIndex)
+  if (!project.tracks.pip?.hidden) {
+    const pipClips = project.clips
+      .filter((c) => c.track === 'pip' && time >= c.start && time < c.start + c.duration)
+      .sort((a, b) => (a.laneIndex ?? 0) - (b.laneIndex ?? 0) || a.start - b.start);
+
+    pipClips.forEach((clip) => {
+      const isSelected = !options.isExporting && options.selectedClipId === clip.id;
+      drawPipVisualClip(ctx, clip, time, width, height, mediaCache, isSelected);
+    });
+  }
+
+  // 3. Render Overlay track (Text & Stickers)
   if (!project.tracks.overlay.hidden) {
     const overlays = project.clips
       .filter((c) => c.track === 'overlay' && time >= c.start && time < c.start + c.duration)

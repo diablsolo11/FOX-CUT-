@@ -33,6 +33,7 @@ import {
   MediaAsset,
   StickerType,
   TimelineClip,
+  TrackType,
   TransitionType,
 } from '../types/editor';
 import { CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
@@ -55,6 +56,7 @@ interface MobileStudioProps {
   canUndo: boolean;
   canRedo: boolean;
   zoom: number;
+  snapEnabled: boolean;
   showDesktopSwitch: boolean;
   onGoHome: () => void;
   onSwitchToDesktop: () => void;
@@ -64,15 +66,26 @@ interface MobileStudioProps {
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onToggleMute: () => void;
+  onToggleSnap: () => void;
+  onChangeZoom: (zoom: number) => void;
+  onAlignClips: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onSelectClip: (clipId: string | null) => void;
   onSplitAtPlayhead: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
-  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean) => void;
-  onAddRecordedAudio: (blob: Blob) => void;
-  onAddMediaToTimeline: (asset: MediaAsset) => void;
+  onImportFiles: (
+    files: FileList | null,
+    autoAddToTimeline?: boolean,
+    targetTrack?: 'video' | 'pip',
+    targetLane?: number
+  ) => void;
+  onAddRecordedAudio: (blob: Blob, targetLane?: number) => void;
+  onAddMediaToTimeline: (asset: MediaAsset, targetLane?: number) => void;
+  onAddMediaAsPip: (asset: MediaAsset, targetLane?: number) => void;
+  onAddTrackLane: (track: 'pip' | 'audio') => void;
+  onRemoveTrackLane: (track: 'pip' | 'audio', laneIndex: number) => void;
   onAddTextPreset: (templateId: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
@@ -84,7 +97,7 @@ interface MobileStudioProps {
   onUpdateClip: (clipId: string, updater: (clip: TimelineClip) => TimelineClip, commit?: boolean) => void;
   onUpdateClipTiming: (
     clipId: string,
-    patch: { start?: number; duration?: number; trimStart?: number },
+    patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
     commit?: boolean
   ) => void;
 }
@@ -104,6 +117,7 @@ export function MobileStudio({
   canUndo,
   canRedo,
   zoom,
+  snapEnabled,
   showDesktopSwitch,
   onGoHome,
   onSwitchToDesktop,
@@ -113,6 +127,9 @@ export function MobileStudio({
   onTogglePlay,
   onSeek,
   onToggleMute,
+  onToggleSnap,
+  onChangeZoom,
+  onAlignClips,
   onUndo,
   onRedo,
   onSelectClip,
@@ -122,6 +139,9 @@ export function MobileStudio({
   onImportFiles,
   onAddRecordedAudio,
   onAddMediaToTimeline,
+  onAddMediaAsPip,
+  onAddTrackLane,
+  onRemoveTrackLane,
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
@@ -137,12 +157,23 @@ export function MobileStudio({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 320 });
   const [activeSheet, setActiveSheet] = useState<MobileSheetType>(null);
+  const [mediaPipMode, setMediaPipMode] = useState(false);
+  const [targetLane, setTargetLane] = useState<number>(0);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStateRef = useRef<{
+    clipId: string;
+    startDist: number;
+    origScale: number;
+  } | null>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
+    mode: 'move' | 'resize';
     startX: number;
     startY: number;
     origX: number;
     origY: number;
+    origScale: number;
+    startDist: number;
     snapX: boolean;
     snapY: boolean;
   } | null>(null);
@@ -176,12 +207,12 @@ export function MobileStudio({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
 
     renderFrameToCanvas(ctx, project, currentTime, dims.width, dims.height, mediaCache, {
       selectedClipId,
-      showGuides: Boolean(dragState),
+      showGuides: Boolean(dragState && dragState.mode === 'move'),
       snapGuideX: dragState?.snapX,
       snapGuideY: dragState?.snapY,
     });
@@ -191,33 +222,120 @@ export function MobileStudio({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Two-finger pinch-to-zoom on selected sticker / text / PiP clip
+    if (activePointersRef.current.size === 2) {
+      const targetClip =
+        selectedClip && (selectedClip.track === 'overlay' || selectedClip.track === 'pip')
+          ? selectedClip
+          : null;
+      if (targetClip && !project.tracks[targetClip.track]?.locked) {
+        const pts = Array.from(activePointersRef.current.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        pinchStateRef.current = {
+          clipId: targetClip.id,
+          startDist: Math.max(20, dist),
+          origScale: targetClip.scale,
+        };
+        setDragState(null);
+        return;
+      }
+    }
+
     const normX = (e.clientX - rect.left) / rect.width;
     const normY = (e.clientY - rect.top) / rect.height;
 
-    const hit = project.clips
+    // 1. Check bottom-right resize handle of currently selected overlay/PiP clip
+    if (
+      selectedClip &&
+      (selectedClip.track === 'overlay' || selectedClip.track === 'pip') &&
+      !project.tracks[selectedClip.track]?.locked &&
+      currentTime >= selectedClip.start &&
+      currentTime < selectedClip.start + selectedClip.duration
+    ) {
+      const cx = rect.left + selectedClip.x * rect.width;
+      const cy = rect.top + selectedClip.y * rect.height;
+      const minSide = Math.min(rect.width, rect.height);
+      const halfBoxX =
+        selectedClip.kind === 'sticker'
+          ? minSide * 0.11 * selectedClip.scale + 10
+          : selectedClip.track === 'pip'
+          ? minSide * 0.45 * selectedClip.scale
+          : rect.width * 0.2 * selectedClip.scale + 10;
+      const halfBoxY =
+        selectedClip.kind === 'sticker'
+          ? minSide * 0.11 * selectedClip.scale + 10
+          : selectedClip.track === 'pip'
+          ? minSide * 0.34 * selectedClip.scale
+          : rect.height * 0.08 * selectedClip.scale + 10;
+      const handleX = cx + halfBoxX;
+      const handleY = cy + halfBoxY;
+
+      if (Math.hypot(e.clientX - handleX, e.clientY - handleY) < 34) {
+        canvas.setPointerCapture(e.pointerId);
+        const startDist = Math.max(18, Math.hypot(e.clientX - cx, e.clientY - cy));
+        setDragState({
+          clipId: selectedClip.id,
+          mode: 'resize',
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: selectedClip.x,
+          origY: selectedClip.y,
+          origScale: selectedClip.scale,
+          startDist,
+          snapX: false,
+          snapY: false,
+        });
+        return;
+      }
+    }
+
+    const hitOverlay = project.clips
       .filter(
         (c) =>
           c.track === 'overlay' &&
           !project.tracks.overlay.hidden &&
+          !project.tracks.overlay.locked &&
           currentTime >= c.start &&
           currentTime < c.start + c.duration
       )
       .reverse()
       .find(
         (c) =>
-          Math.abs(normX - c.x) < 0.28 * Math.max(0.75, c.scale) &&
+          Math.abs(normX - c.x) < 0.24 * Math.max(0.75, c.scale) &&
           Math.abs(normY - c.y) < 0.16 * Math.max(0.75, c.scale)
       );
 
-    if (hit) {
-      onSelectClip(hit.id);
+    const hitPip =
+      hitOverlay ||
+      project.clips
+        .filter(
+          (c) =>
+            c.track === 'pip' &&
+            !project.tracks.pip?.hidden &&
+            !project.tracks.pip?.locked &&
+            currentTime >= c.start &&
+            currentTime < c.start + c.duration
+        )
+        .reverse()
+        .find((c) => {
+          const hitR = Math.max(0.2, 0.44 * c.scale);
+          return Math.abs(normX - c.x) < hitR && Math.abs(normY - c.y) < hitR;
+        });
+
+    if (hitPip) {
+      onSelectClip(hitPip.id);
       canvas.setPointerCapture(e.pointerId);
       setDragState({
-        clipId: hit.id,
+        clipId: hitPip.id,
+        mode: 'move',
         startX: e.clientX,
         startY: e.clientY,
-        origX: hit.x,
-        origY: hit.y,
+        origX: hitPip.x,
+        origY: hitPip.y,
+        origScale: hitPip.scale,
+        startDist: 1,
         snapX: false,
         snapY: false,
       });
@@ -225,33 +343,76 @@ export function MobileStudio({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragState || !canvasRef.current) return;
+    if (!canvasRef.current) return;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Active 2-finger pinch scaling
+    if (pinchStateRef.current && activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const ratio = dist / pinchStateRef.current.startDist;
+      const nextScale = Number(
+        Math.max(0.25, Math.min(3.5, pinchStateRef.current.origScale * ratio)).toFixed(2)
+      );
+      onUpdateClip(pinchStateRef.current.clipId, (c) => ({ ...c, scale: nextScale }), false);
+      return;
+    }
+
+    if (!dragState) return;
     const rect = canvasRef.current.getBoundingClientRect();
+
+    if (dragState.mode === 'resize') {
+      const cx = rect.left + dragState.origX * rect.width;
+      const cy = rect.top + dragState.origY * rect.height;
+      const currDist = Math.max(12, Math.hypot(e.clientX - cx, e.clientY - cy));
+      const nextScale = Number(
+        Math.max(0.25, Math.min(3.5, dragState.origScale * (currDist / dragState.startDist))).toFixed(2)
+      );
+      onUpdateClip(dragState.clipId, (c) => ({ ...c, scale: nextScale }), false);
+      return;
+    }
+
     const dx = (e.clientX - dragState.startX) / rect.width;
     const dy = (e.clientY - dragState.startY) / rect.height;
     let nextX = Math.max(0.05, Math.min(0.95, dragState.origX + dx));
     let nextY = Math.max(0.05, Math.min(0.95, dragState.origY + dy));
     let snapX = false;
     let snapY = false;
-    if (Math.abs(nextX - 0.5) < 0.03) {
-      nextX = 0.5;
-      snapX = true;
-    }
-    if (Math.abs(nextY - 0.5) < 0.03) {
-      nextY = 0.5;
-      snapY = true;
+    if (snapEnabled) {
+      if (Math.abs(nextX - 0.5) < 0.03) {
+        nextX = 0.5;
+        snapX = true;
+      }
+      if (Math.abs(nextY - 0.5) < 0.03) {
+        nextY = 0.5;
+        snapY = true;
+      }
     }
     setDragState((prev) => (prev ? { ...prev, snapX, snapY } : null));
     onUpdateClip(dragState.clipId, (c) => ({ ...c, x: nextX, y: nextY }), false);
   };
 
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragState) return;
-    const clip = project.clips.find((c) => c.id === dragState.clipId);
-    if (clip) {
-      onUpdateClip(clip.id, (c) => ({ ...c, x: clip.x, y: clip.y }), true);
+    activePointersRef.current.delete(e.pointerId);
+
+    if (pinchStateRef.current && activePointersRef.current.size < 2) {
+      const clip = project.clips.find((c) => c.id === pinchStateRef.current?.clipId);
+      if (clip) {
+        onUpdateClip(clip.id, (c) => ({ ...c, scale: clip.scale }), true);
+      }
+      pinchStateRef.current = null;
     }
-    setDragState(null);
+
+    if (dragState) {
+      const clip = project.clips.find((c) => c.id === dragState.clipId);
+      if (clip) {
+        onUpdateClip(clip.id, (c) => ({ ...c, x: clip.x, y: clip.y, scale: clip.scale }), true);
+      }
+      setDragState(null);
+    }
+
     if (canvasRef.current?.hasPointerCapture(e.pointerId)) {
       canvasRef.current.releasePointerCapture(e.pointerId);
     }
@@ -270,8 +431,8 @@ export function MobileStudio({
   const canSplit = Boolean(
     selectedClip &&
       !project.tracks[selectedClip.track].locked &&
-      currentTime > selectedClip.start + 0.25 &&
-      currentTime < selectedClip.start + selectedClip.duration - 0.25
+      currentTime > selectedClip.start + 0.15 &&
+      currentTime < selectedClip.start + selectedClip.duration - 0.15
   );
 
   // Main bottom toolbar items (thumb-zone 48px targets with Captions & Transitions directly reachable)
@@ -370,6 +531,7 @@ export function MobileStudio({
             onPointerDown={handleCanvasPointerDown}
             onPointerMove={handleCanvasPointerMove}
             onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
             className="w-full h-full block"
           />
         </div>
@@ -441,9 +603,28 @@ export function MobileStudio({
         totalDuration={totalDuration}
         selectedClipId={selectedClipId}
         zoom={zoom}
+        snapEnabled={snapEnabled}
         onSelectClip={onSelectClip}
         onSeek={onSeek}
-        onOpenAddMedia={() => setActiveSheet('media')}
+        onOpenAddMedia={(lane) => {
+          setTargetLane(lane ?? 0);
+          setMediaPipMode(false);
+          setActiveSheet('media');
+        }}
+        onOpenAddPip={(lane) => {
+          setTargetLane(lane ?? 0);
+          setMediaPipMode(true);
+          setActiveSheet('media');
+        }}
+        onOpenAddAudio={(lane) => {
+          setTargetLane(lane ?? 0);
+          setActiveSheet('audio');
+        }}
+        onAddTrackLane={onAddTrackLane}
+        onRemoveTrackLane={onRemoveTrackLane}
+        onToggleSnap={onToggleSnap}
+        onChangeZoom={onChangeZoom}
+        onAlignClips={onAlignClips}
         onUpdateClipTiming={onUpdateClipTiming}
       />
 
@@ -455,7 +636,11 @@ export function MobileStudio({
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveSheet(item.id)}
+                onClick={() => {
+                  setTargetLane(0);
+                  if (item.id === 'media') setMediaPipMode(false);
+                  setActiveSheet(item.id);
+                }}
                 className={`min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 shrink-0 ${
                   activeSheet === item.id
                     ? 'text-[#f24957]'
@@ -508,7 +693,7 @@ export function MobileStudio({
               </span>
             </button>
 
-            {selectedClip.track === 'video' && (
+            {(selectedClip.track === 'video' || selectedClip.track === 'pip') && (
               <>
                 <button
                   type="button"
@@ -564,14 +749,17 @@ export function MobileStudio({
       {/* Translucent Slide-Up Bottom Sheet */}
       <MobileBottomSheet
         sheet={activeSheet}
+        mediaPipMode={mediaPipMode}
+        onChangeMediaPipMode={setMediaPipMode}
         lang={lang}
         project={project}
         uploadedAssets={uploadedAssets}
         selectedClip={selectedClip}
         onClose={() => setActiveSheet(null)}
-        onImportFiles={onImportFiles}
-        onAddRecordedAudio={onAddRecordedAudio}
-        onAddMediaToTimeline={onAddMediaToTimeline}
+        onImportFiles={(files, autoAdd, track) => onImportFiles(files, autoAdd, track, targetLane)}
+        onAddRecordedAudio={(blob) => onAddRecordedAudio(blob, targetLane)}
+        onAddMediaToTimeline={(asset) => onAddMediaToTimeline(asset, targetLane)}
+        onAddMediaAsPip={(asset) => onAddMediaAsPip(asset, targetLane)}
         onAddTextPreset={onAddTextPreset}
         onAddCaptions={onAddCaptions}
         onAddSticker={onAddSticker}

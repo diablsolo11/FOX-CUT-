@@ -21,6 +21,7 @@ interface PreviewPlayerProps {
   totalDuration: number;
   isPlaying: boolean;
   isMuted: boolean;
+  snapEnabled?: boolean;
   selectedClipId: string | null;
   mediaCache: MediaCache;
   mediaVersion: number;
@@ -31,6 +32,7 @@ interface PreviewPlayerProps {
   onChangeProjectName: (name: string) => void;
   onSelectClip: (clipId: string | null) => void;
   onUpdateClipPosition: (clipId: string, x: number, y: number, commit?: boolean) => void;
+  onUpdateClipScale: (clipId: string, scale: number, commit?: boolean) => void;
 }
 
 const ASPECT_RATIOS: AspectRatio[] = ['9:16', '16:9', '1:1', '4:5', '4:3', '3:4', '21:9'];
@@ -42,6 +44,7 @@ export function PreviewPlayer({
   totalDuration,
   isPlaying,
   isMuted,
+  snapEnabled = true,
   selectedClipId,
   mediaCache,
   mediaVersion,
@@ -52,15 +55,19 @@ export function PreviewPlayer({
   onChangeProjectName,
   onSelectClip,
   onUpdateClipPosition,
+  onUpdateClipScale,
 }: PreviewPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
+    mode: 'move' | 'resize';
     startClientX: number;
     startClientY: number;
     origX: number;
     origY: number;
+    origScale: number;
+    startDist: number;
     snapX: boolean;
     snapY: boolean;
   } | null>(null);
@@ -71,18 +78,19 @@ export function PreviewPlayer({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
     if (!ctx) return;
 
     renderFrameToCanvas(ctx, project, currentTime, dims.width, dims.height, mediaCache, {
       selectedClipId,
-      showGuides: Boolean(dragState),
+      showGuides: Boolean(dragState && dragState.mode === 'move'),
       snapGuideX: dragState?.snapX,
       snapGuideY: dragState?.snapY,
     });
   }, [project, currentTime, dims.width, dims.height, mediaCache, mediaVersion, selectedClipId, dragState]);
 
   const findHitOverlay = (normX: number, normY: number): TimelineClip | null => {
+    // 1. Check top Text/Sticker overlay track first
     const activeOverlays = project.clips
       .filter(
         (c) =>
@@ -101,6 +109,27 @@ export function PreviewPlayer({
         return clip;
       }
     }
+
+    // 2. Check PiP video/photo layer underneath
+    const activePips = project.clips
+      .filter(
+        (c) =>
+          c.track === 'pip' &&
+          !project.tracks.pip?.hidden &&
+          !project.tracks.pip?.locked &&
+          currentTime >= c.start &&
+          currentTime < c.start + c.duration
+      )
+      .reverse();
+
+    for (const clip of activePips) {
+      const dx = Math.abs(normX - clip.x);
+      const dy = Math.abs(normY - clip.y);
+      const hitRadius = Math.max(0.18, 0.42 * clip.scale);
+      if (dx < hitRadius && dy < hitRadius) {
+        return clip;
+      }
+    }
     return null;
   };
 
@@ -111,16 +140,65 @@ export function PreviewPlayer({
     const normX = (e.clientX - rect.left) / rect.width;
     const normY = (e.clientY - rect.top) / rect.height;
 
+    const selectedClip = selectedClipId
+      ? project.clips.find((c) => c.id === selectedClipId) || null
+      : null;
+
+    if (
+      selectedClip &&
+      (selectedClip.track === 'overlay' || selectedClip.track === 'pip') &&
+      !project.tracks[selectedClip.track]?.locked &&
+      currentTime >= selectedClip.start &&
+      currentTime < selectedClip.start + selectedClip.duration
+    ) {
+      const cx = rect.left + selectedClip.x * rect.width;
+      const cy = rect.top + selectedClip.y * rect.height;
+      const minSide = Math.min(rect.width, rect.height);
+      const halfBoxX =
+        selectedClip.kind === 'sticker'
+          ? minSide * 0.11 * selectedClip.scale + 10
+          : selectedClip.track === 'pip'
+          ? minSide * 0.45 * selectedClip.scale
+          : rect.width * 0.2 * selectedClip.scale + 10;
+      const halfBoxY =
+        selectedClip.kind === 'sticker'
+          ? minSide * 0.11 * selectedClip.scale + 10
+          : selectedClip.track === 'pip'
+          ? minSide * 0.34 * selectedClip.scale
+          : rect.height * 0.08 * selectedClip.scale + 10;
+
+      if (Math.hypot(e.clientX - (cx + halfBoxX), e.clientY - (cy + halfBoxY)) < 26) {
+        canvas.setPointerCapture(e.pointerId);
+        const startDist = Math.max(16, Math.hypot(e.clientX - cx, e.clientY - cy));
+        setDragState({
+          clipId: selectedClip.id,
+          mode: 'resize',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origX: selectedClip.x,
+          origY: selectedClip.y,
+          origScale: selectedClip.scale,
+          startDist,
+          snapX: false,
+          snapY: false,
+        });
+        return;
+      }
+    }
+
     const hit = findHitOverlay(normX, normY);
     if (hit) {
       onSelectClip(hit.id);
       canvas.setPointerCapture(e.pointerId);
       setDragState({
         clipId: hit.id,
+        mode: 'move',
         startClientX: e.clientX,
         startClientY: e.clientY,
         origX: hit.x,
         origY: hit.y,
+        origScale: hit.scale,
+        startDist: 1,
         snapX: false,
         snapY: false,
       });
@@ -130,6 +208,18 @@ export function PreviewPlayer({
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!dragState || !canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
+
+    if (dragState.mode === 'resize') {
+      const cx = rect.left + dragState.origX * rect.width;
+      const cy = rect.top + dragState.origY * rect.height;
+      const currDist = Math.max(12, Math.hypot(e.clientX - cx, e.clientY - cy));
+      const nextScale = Number(
+        Math.max(0.25, Math.min(3.5, dragState.origScale * (currDist / dragState.startDist))).toFixed(2)
+      );
+      onUpdateClipScale(dragState.clipId, nextScale, false);
+      return;
+    }
+
     const deltaX = (e.clientX - dragState.startClientX) / rect.width;
     const deltaY = (e.clientY - dragState.startClientY) / rect.height;
 
@@ -138,13 +228,15 @@ export function PreviewPlayer({
 
     let snapX = false;
     let snapY = false;
-    if (Math.abs(nextX - 0.5) < 0.025) {
-      nextX = 0.5;
-      snapX = true;
-    }
-    if (Math.abs(nextY - 0.5) < 0.025) {
-      nextY = 0.5;
-      snapY = true;
+    if (snapEnabled) {
+      if (Math.abs(nextX - 0.5) < 0.025) {
+        nextX = 0.5;
+        snapX = true;
+      }
+      if (Math.abs(nextY - 0.5) < 0.025) {
+        nextY = 0.5;
+        snapY = true;
+      }
     }
 
     setDragState((prev) => (prev ? { ...prev, snapX, snapY } : null));
@@ -155,7 +247,11 @@ export function PreviewPlayer({
     if (!dragState) return;
     const clip = project.clips.find((c) => c.id === dragState.clipId);
     if (clip) {
-      onUpdateClipPosition(clip.id, clip.x, clip.y, true);
+      if (dragState.mode === 'resize') {
+        onUpdateClipScale(clip.id, clip.scale, true);
+      } else {
+        onUpdateClipPosition(clip.id, clip.x, clip.y, true);
+      }
     }
     setDragState(null);
     if (canvasRef.current?.hasPointerCapture(e.pointerId)) {
@@ -174,7 +270,9 @@ export function PreviewPlayer({
   };
 
   const stepSeconds = 1 / project.fps;
-  const hasVisualClips = project.clips.some((c) => c.track === 'video' || c.track === 'overlay');
+  const hasVisualClips = project.clips.some(
+    (c) => c.track === 'video' || c.track === 'pip' || c.track === 'overlay'
+  );
 
   return (
     <section className="flex-1 min-w-0 flex flex-col bg-[#0d0e11] select-none overflow-hidden">

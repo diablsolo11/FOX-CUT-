@@ -60,6 +60,7 @@ export function ExportModal({
         recorderRef.current.stop();
       }
       audioEngine.stopTimelineAudio();
+      audioEngine.resetVideoAudioRoutes();
       void setScreenKeepAwake(false);
     };
   }, [open, project.name, project.fps]);
@@ -85,16 +86,34 @@ export function ExportModal({
     // Keep phone screen awake during export (Android FLAG_KEEP_SCREEN_ON + Web Wake Lock)
     await setScreenKeepAwake(true);
 
+    let canvasStream: MediaStream | null = null;
+    let audioDest: MediaStreamAudioDestinationNode | null = null;
+    let exportCanvas: HTMLCanvasElement | null = null;
+
     try {
-      const exportCanvas = document.createElement('canvas');
+      exportCanvas = document.createElement('canvas');
       exportCanvas.width = dims.width;
       exportCanvas.height = dims.height;
-      const ctx = exportCanvas.getContext('2d');
+      const ctx = exportCanvas.getContext('2d', { alpha: false });
       if (!ctx) throw new Error('Canvas 2D context unavailable');
 
-      const canvasStream = exportCanvas.captureStream(fps);
+      // Pre-warm first frame and video elements before recorder starts
+      const videoClips = project.clips.filter((c) => c.kind === 'video' && c.src);
+      videoClips.forEach((c) => {
+        const v = mediaCache.videos.get(c.src || '');
+        if (v) {
+          v.muted = true;
+          v.currentTime = c.trimStart || 0;
+        }
+      });
+
+      renderFrameToCanvas(ctx, project, 0, dims.width, dims.height, mediaCache, {
+        isExporting: true,
+      });
+
+      canvasStream = exportCanvas.captureStream(fps);
       const audioCtx = audioEngine.ensureContext();
-      const audioDest = audioCtx.createMediaStreamDestination();
+      audioDest = audioCtx.createMediaStreamDestination();
 
       const combinedStream = new MediaStream([
         ...canvasStream.getVideoTracks(),
@@ -113,7 +132,7 @@ export function ExportModal({
       const ext: 'webm' | 'mp4' = supportedMime.includes('mp4') ? 'mp4' : 'webm';
       setDownloadExt(ext);
 
-      const bitrate = resolution === '2k' ? 12_000_000 : resolution === '1080p' ? 8_000_000 : 4_500_000;
+      const bitrate = resolution === '2k' ? 11_000_000 : resolution === '1080p' ? 7_500_000 : 4_200_000;
       const recorder = new MediaRecorder(
         combinedStream,
         supportedMime
@@ -133,20 +152,13 @@ export function ExportModal({
         };
       });
 
-      project.clips
-        .filter((c) => c.kind === 'video' && c.src)
-        .forEach((c) => {
-          const v = mediaCache.videos.get(c.src || '');
-          if (v) {
-            v.muted = true;
-            v.currentTime = c.trimStart || 0;
-          }
-        });
-
       await audioEngine.startTimelineAudio(project.clips, project.tracks, 0, audioDest);
-      recorder.start(200);
+      recorder.start(250);
 
       const startWall = performance.now();
+      const frameIntervalMs = 1000 / fps;
+      let lastDrawWall = -frameIntervalMs;
+      let lastProgressPct = -1;
 
       await new Promise<void>((resolve) => {
         const tick = (now: number) => {
@@ -157,27 +169,47 @@ export function ExportModal({
           const elapsed = (now - startWall) / 1000;
           const clamped = Math.min(totalDuration, elapsed);
 
-          project.clips
-            .filter((c) => c.kind === 'video' && c.src && clamped >= c.start && clamped < c.start + c.duration)
-            .forEach((c) => {
+          // Pace canvas draws to target FPS so mobile GPU isn't overloaded on 120Hz displays
+          if (now - lastDrawWall >= frameIntervalMs * 0.85 || elapsed >= totalDuration) {
+            lastDrawWall = now;
+
+            videoClips.forEach((c) => {
               const v = mediaCache.videos.get(c.src || '');
-              if (v) {
+              if (!v) return;
+              const isActive = clamped >= c.start && clamped < c.start + c.duration;
+              if (isActive) {
                 const targetVideoTime = (c.trimStart || 0) + (clamped - c.start) * c.speed;
+                const isClipMuted = c.muted || Boolean(project.tracks[c.track]?.muted);
+                if (audioDest) {
+                  audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest);
+                }
                 if (v.paused) {
                   v.playbackRate = c.speed;
                   void v.play().catch(() => {});
                 }
-                if (Math.abs(v.currentTime - targetVideoTime) > 0.25) {
+                if (Math.abs(v.currentTime - targetVideoTime) > 0.28) {
                   v.currentTime = Math.min(v.duration || targetVideoTime, targetVideoTime);
+                }
+              } else {
+                if (audioDest) {
+                  audioEngine.syncVideoAudioFx(v, c, true, audioDest);
+                }
+                if (!v.paused) {
+                  v.pause();
                 }
               }
             });
 
-          renderFrameToCanvas(ctx, project, clamped, dims.width, dims.height, mediaCache, {
-            isExporting: true,
-          });
+            renderFrameToCanvas(ctx, project, clamped, dims.width, dims.height, mediaCache, {
+              isExporting: true,
+            });
 
-          setProgress(Math.min(100, Math.round((clamped / totalDuration) * 100)));
+            const pct = Math.min(100, Math.round((clamped / totalDuration) * 100));
+            if (pct !== lastProgressPct) {
+              lastProgressPct = pct;
+              setProgress(pct);
+            }
+          }
 
           if (elapsed >= totalDuration) {
             resolve();
@@ -189,12 +221,10 @@ export function ExportModal({
       });
 
       audioEngine.stopTimelineAudio();
-      project.clips
-        .filter((c) => c.kind === 'video' && c.src)
-        .forEach((c) => {
-          const v = mediaCache.videos.get(c.src || '');
-          if (v && !v.paused) v.pause();
-        });
+      videoClips.forEach((c) => {
+        const v = mediaCache.videos.get(c.src || '');
+        if (v && !v.paused) v.pause();
+      });
 
       if (recorder.state !== 'inactive') {
         recorder.stop();
@@ -219,6 +249,15 @@ export function ExportModal({
       await setScreenKeepAwake(false);
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      // Restore live preview video audio routing & release GPU/media tracks promptly
+      audioEngine.resetVideoAudioRoutes();
+      canvasStream?.getTracks().forEach((tr) => tr.stop());
+      audioDest?.stream.getTracks().forEach((tr) => tr.stop());
+      if (exportCanvas) {
+        exportCanvas.width = 1;
+        exportCanvas.height = 1;
+      }
     }
   };
 
@@ -229,6 +268,7 @@ export function ExportModal({
       recorderRef.current.stop();
     }
     audioEngine.stopTimelineAudio();
+    audioEngine.resetVideoAudioRoutes();
     void setScreenKeepAwake(false);
     onClose();
   };

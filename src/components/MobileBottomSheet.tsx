@@ -3,16 +3,18 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  ArrowRightLeft,
+  AudioWaveform,
   Check,
   Film,
   FlipHorizontal,
   FlipVertical,
+  Layers,
   Mic,
   Play,
   Plus,
   RotateCcw,
   RotateCw,
+  ShieldCheck,
   Sparkles,
   Square,
   Upload,
@@ -22,12 +24,14 @@ import {
   ASPECT_RATIO_OPTIONS,
   BUILTIN_AUDIO_ASSETS,
   DEFAULT_ADJUSTMENTS,
+  DEFAULT_AUDIO_FX,
   FILTER_PRESETS,
   STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
   TEXT_FONT_OPTIONS,
   TEXT_PRESET_TEMPLATES,
   TRANSITION_PRESETS,
+  VOICE_EFFECT_OPTIONS,
 } from '../data/presets';
 import { audioEngine } from '../engine/audioSynth';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
@@ -39,6 +43,7 @@ import {
   Language,
   MediaAsset,
   MotionPreset,
+  StickerCategory,
   StickerType,
   TextAnimation,
   TextFontFamily,
@@ -46,6 +51,7 @@ import {
   TransitionType,
 } from '../types/editor';
 import { AutoCaptionsPanel, CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
+import { StickerIcon, TextAnimPreviewBadge, TransitionPreviewThumb } from './EffectPreviews';
 
 export type MobileSheetType =
   | null
@@ -61,14 +67,17 @@ export type MobileSheetType =
 
 interface MobileBottomSheetProps {
   sheet: MobileSheetType;
+  mediaPipMode: boolean;
+  onChangeMediaPipMode: (pip: boolean) => void;
   lang: Language;
   project: EditorProject;
   uploadedAssets: MediaAsset[];
   selectedClip: TimelineClip | null;
   onClose: () => void;
-  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean) => void;
+  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean, targetTrack?: 'video' | 'pip') => void;
   onAddRecordedAudio: (blob: Blob) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
+  onAddMediaAsPip: (asset: MediaAsset) => void;
   onAddTextPreset: (templateId: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
@@ -126,6 +135,8 @@ function TouchSlider({
 
 export function MobileBottomSheet({
   sheet,
+  mediaPipMode,
+  onChangeMediaPipMode,
   lang,
   project,
   uploadedAssets,
@@ -134,6 +145,7 @@ export function MobileBottomSheet({
   onImportFiles,
   onAddRecordedAudio,
   onAddMediaToTimeline,
+  onAddMediaAsPip,
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
@@ -148,7 +160,7 @@ export function MobileBottomSheet({
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'basic' | 'color' | 'motion'>('basic');
-  const [stickerCat, setStickerCat] = useState<'all' | 'social' | 'badge' | 'fx'>('all');
+  const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
@@ -213,11 +225,166 @@ export function MobileBottomSheet({
     onUpdateClip(selectedClip.id, updater, commit);
   };
 
-  const selectedVisual = selectedClip && selectedClip.track === 'video' ? selectedClip : null;
+  const selectedVisual =
+    selectedClip && (selectedClip.track === 'video' || selectedClip.track === 'pip') ? selectedClip : null;
   const filteredStickers =
     stickerCat === 'all'
       ? STICKER_PRESETS
       : STICKER_PRESETS.filter((s) => s.category === stickerCat);
+
+  const renderAudioDspSection = () => {
+    if (!selectedClip) return null;
+    const fx = selectedClip.audioFx || DEFAULT_AUDIO_FX;
+    const denoiseStrength = fx.denoiseStrength ?? 82;
+    return (
+      <div className="pt-3 border-t border-white/[0.08] space-y-3">
+        <div className="flex items-center gap-2 text-xs font-bold text-white">
+          <AudioWaveform className="w-4 h-4 text-[#f24957]" />
+          <span>{t(lang, 'audioFiltersTitle')}</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              patch(
+                (c) => ({
+                  ...c,
+                  audioFx: {
+                    ...(c.audioFx || DEFAULT_AUDIO_FX),
+                    denoise: !fx.denoise,
+                    denoiseStrength: c.audioFx?.denoiseStrength ?? 82,
+                  },
+                }),
+                true
+              )
+            }
+            className={`min-h-[52px] px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              fx.denoise
+                ? 'bg-emerald-500/18 border-emerald-400 text-emerald-300'
+                : 'bg-[#1a1e28] border-white/10 text-neutral-200'
+            }`}
+          >
+            <span className="flex items-center gap-2 text-start min-w-0">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span className="min-w-0">
+                <span className="block leading-tight">{t(lang, 'audioDenoise')}</span>
+                <span className="block text-[10px] font-normal text-neutral-400 leading-tight mt-0.5 truncate">
+                  {t(lang, 'audioDenoiseDesc')}
+                </span>
+              </span>
+            </span>
+            <span
+              className={`w-9 h-5 rounded-full p-0.5 flex items-center shrink-0 transition-colors ${
+                fx.denoise ? 'bg-emerald-400 justify-end' : 'bg-white/15 justify-start'
+              }`}
+            >
+              <span className="w-4 h-4 rounded-full bg-white shadow" />
+            </span>
+          </button>
+
+          {fx.denoise && (
+            <div className="px-3 py-2 rounded-xl bg-emerald-500/8 border border-emerald-400/25">
+              <TouchSlider
+                label={t(lang, 'audioDenoiseStrength')}
+                value={denoiseStrength}
+                min={20}
+                max={100}
+                unit="%"
+                onChange={(v) =>
+                  patch((c) => ({
+                    ...c,
+                    audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), denoise: true, denoiseStrength: v },
+                  }))
+                }
+                onCommit={() => patch((c) => c, true)}
+              />
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                patch(
+                  (c) => ({
+                    ...c,
+                    audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), voiceEnhance: !fx.voiceEnhance },
+                  }),
+                  true
+                )
+              }
+              className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                fx.voiceEnhance
+                  ? 'bg-[#f24957]/18 border-[#f24957] text-[#ff8a94]'
+                  : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+              }`}
+            >
+              {t(lang, 'audioVoiceClarity')}
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                patch(
+                  (c) => ({
+                    ...c,
+                    audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), bassBoost: !fx.bassBoost },
+                  }),
+                  true
+                )
+              }
+              className={`min-h-[42px] px-3 rounded-xl border text-xs font-semibold cursor-pointer ${
+                fx.bassBoost
+                  ? 'bg-[#f24957]/18 border-[#f24957] text-[#ff8a94]'
+                  : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+              }`}
+            >
+              {t(lang, 'audioBassBoost')}
+            </button>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-[11px] font-medium text-neutral-400 block">
+            {t(lang, 'audioVoiceEffect')}
+          </span>
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            {VOICE_EFFECT_OPTIONS.map((opt) => {
+              const isSelected = fx.voiceEffect === opt.id;
+              const isFeatured = Boolean(opt.featured);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    patch(
+                      (c) => ({
+                        ...c,
+                        audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), voiceEffect: opt.id },
+                      }),
+                      true
+                    )
+                  }
+                  className={`min-h-[42px] px-2.5 rounded-xl border text-[11px] font-medium cursor-pointer transition-colors truncate ${
+                    isSelected
+                      ? isFeatured
+                        ? 'bg-gradient-to-r from-[#d92b3a] to-[#b91c1c] border-amber-300 text-white font-bold shadow-lg shadow-rose-900/40'
+                        : 'bg-[#f24957]/18 border-[#f24957] text-[#f24957] font-semibold'
+                      : isFeatured
+                      ? 'bg-[#26141a] border-[#f24957]/50 text-amber-200 font-semibold'
+                      : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                  }`}
+                >
+                  {lang === 'ar' ? opt.nameAr : opt.nameEn}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-40 flex flex-col justify-end pointer-events-none">
@@ -251,6 +418,33 @@ export function MobileBottomSheet({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {sheet === 'media' && (
             <>
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.06]">
+                <button
+                  type="button"
+                  onClick={() => onChangeMediaPipMode(false)}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    !mediaPipMode
+                      ? 'bg-[#222733] text-white'
+                      : 'text-neutral-400'
+                  }`}
+                >
+                  <Film className="w-3.5 h-3.5 text-[#f24957]" />
+                  <span>{t(lang, 'trackVideo')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeMediaPipMode(true)}
+                  className={`min-h-[38px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    mediaPipMode
+                      ? 'bg-[#d92b3a]/25 text-[#ff8a94] border border-[#f24957]/40'
+                      : 'text-neutral-400'
+                  }`}
+                >
+                  <Layers className="w-3.5 h-3.5 text-rose-400" />
+                  <span>{t(lang, 'addPipShort')}</span>
+                </button>
+              </div>
+
               <input
                 ref={fileInputRef}
                 type="file"
@@ -258,7 +452,7 @@ export function MobileBottomSheet({
                 accept="video/*,image/*,audio/*"
                 className="hidden"
                 onChange={(e) => {
-                  onImportFiles(e.target.files, true);
+                  onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
                   e.target.value = '';
                   onClose();
                 }}
@@ -269,10 +463,14 @@ export function MobileBottomSheet({
                   await requestPhoneMediaPermissions();
                   fileInputRef.current?.click();
                 }}
-                className="w-full min-h-[52px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform"
+                className={`w-full min-h-[52px] rounded-2xl text-white text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform ${
+                  mediaPipMode
+                    ? 'bg-gradient-to-r from-[#d92b3a] to-[#ff5263]'
+                    : 'bg-[#d92b3a] hover:bg-[#ec3a49]'
+                }`}
               >
-                <Upload className="w-4 h-4" />
-                <span>{t(lang, 'importMedia')}</span>
+                {mediaPipMode ? <Layers className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
+                <span>{mediaPipMode ? t(lang, 'addPipOverlay') : t(lang, 'importMedia')}</span>
               </button>
 
               {uploadedAssets.filter((a) => a.kind !== 'audio').length > 0 && (
@@ -288,7 +486,11 @@ export function MobileBottomSheet({
                           key={asset.id}
                           type="button"
                           onClick={() => {
-                            onAddMediaToTimeline(asset);
+                            if (mediaPipMode) {
+                              onAddMediaAsPip(asset);
+                            } else {
+                              onAddMediaToTimeline(asset);
+                            }
                             onClose();
                           }}
                           className="rounded-xl overflow-hidden border border-white/10 bg-[#1a1e28] text-start active:scale-95 transition-transform cursor-pointer"
@@ -305,6 +507,11 @@ export function MobileBottomSheet({
                               <div className="w-full h-full flex items-center justify-center">
                                 <Film className="w-5 h-5 text-neutral-500" />
                               </div>
+                            )}
+                            {mediaPipMode && (
+                              <span className="absolute top-1 start-1 text-[9px] font-bold bg-[#d92b3a] text-white px-1.5 py-0.5 rounded">
+                                PiP
+                              </span>
                             )}
                             <span className="absolute bottom-1 end-1 text-[10px] font-mono-tabular text-white bg-black/60 px-1 rounded">
                               {asset.duration.toFixed(1)}s
@@ -331,7 +538,11 @@ export function MobileBottomSheet({
                         key={asset.id}
                         type="button"
                         onClick={() => {
-                          onAddMediaToTimeline(asset);
+                          if (mediaPipMode) {
+                            onAddMediaAsPip(asset);
+                          } else {
+                            onAddMediaToTimeline(asset);
+                          }
                           onClose();
                         }}
                         className="rounded-xl overflow-hidden border border-white/10 bg-[#1a1e28] text-start active:scale-95 transition-transform cursor-pointer"
@@ -343,6 +554,11 @@ export function MobileBottomSheet({
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"
                           />
+                          {mediaPipMode && (
+                            <span className="absolute top-1 start-1 text-[9px] font-bold bg-[#d92b3a] text-white px-1.5 py-0.5 rounded">
+                              PiP
+                            </span>
+                          )}
                           <span className="absolute bottom-1 end-1 text-[10px] font-mono-tabular text-white bg-black/60 px-1.5 rounded">
                             {asset.duration.toFixed(1)}s
                           </span>
@@ -469,17 +685,21 @@ export function MobileBottomSheet({
                     onAddTextPreset(tpl.id);
                     onClose();
                   }}
-                  className="w-full min-h-[60px] p-3.5 rounded-2xl bg-[#1a1e28] border border-white/[0.08] active:border-[#f24957] flex items-center justify-between gap-3 cursor-pointer"
+                  className="w-full min-h-[66px] p-3.5 rounded-2xl bg-[#1a1e28] border border-white/[0.08] active:border-[#f24957] flex items-center justify-between gap-3 cursor-pointer"
                 >
-                  <div className="text-start min-w-0">
-                    <div className="text-[11px] text-neutral-400 mb-1">
-                      {t(lang, tpl.labelKey)}
-                    </div>
-                    <div
-                      className="text-sm font-bold truncate"
-                      style={{ color: tpl.style.color, fontFamily: tpl.style.fontFamily }}
-                    >
-                      {lang === 'ar' ? tpl.previewAr : tpl.previewEn}
+                  <div className="flex items-center gap-3 min-w-0 overflow-hidden">
+                    <TextAnimPreviewBadge anim={tpl.style.animation} />
+                    <div className="text-start min-w-0 overflow-hidden">
+                      <div className="text-[11px] text-neutral-400 mb-0.5 truncate">
+                        {t(lang, tpl.labelKey)}
+                      </div>
+                      <div
+                        dir="ltr"
+                        className={`inline-block text-base font-extrabold tracking-wide txt-anim-${tpl.style.animation}`}
+                        style={{ color: tpl.style.color, fontFamily: tpl.style.fontFamily }}
+                      >
+                        RED FOX
+                      </div>
                     </div>
                   </div>
                   <div className="w-9 h-9 rounded-xl bg-[#f24957]/15 text-[#f24957] flex items-center justify-center shrink-0">
@@ -534,7 +754,7 @@ export function MobileBottomSheet({
                   onChange={onChangeTransitionDuration}
                 />
               )}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                 {TRANSITION_PRESETS.map((tr) => {
                   const active = selectedVisual?.transitionIn === tr.id;
                   return (
@@ -542,14 +762,14 @@ export function MobileBottomSheet({
                       key={tr.id}
                       type="button"
                       onClick={() => onApplyTransition(tr.id)}
-                      className={`min-h-[62px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
+                      className={`p-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
                         active
                           ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                       }`}
                     >
-                      <ArrowRightLeft className="w-4 h-4" />
-                      <span className="text-[11px] font-medium text-center leading-tight">
+                      <TransitionPreviewThumb type={tr.id} active={active} />
+                      <span className="text-[11px] font-medium text-center leading-tight line-clamp-1">
                         {t(lang, tr.labelKey)}
                       </span>
                     </button>
@@ -561,12 +781,14 @@ export function MobileBottomSheet({
 
           {sheet === 'stickers' && (
             <div className="space-y-3">
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {(
                   [
-                    ['all', t(lang, 'stickerCatAll')],
+                    ['all', `${t(lang, 'stickerCatAll')} (${STICKER_PRESETS.length})`],
                     ['social', t(lang, 'stickerCatSocial')],
-                    ['badge', t(lang, 'stickerCatBadge')],
+                    ['editing', t(lang, 'stickerCatEditing')],
+                    ['arrows', t(lang, 'stickerCatArrows')],
+                    ['reactions', t(lang, 'stickerCatReactions')],
                     ['fx', t(lang, 'stickerCatFx')],
                   ] as const
                 ).map(([id, label]) => (
@@ -574,7 +796,7 @@ export function MobileBottomSheet({
                     key={id}
                     type="button"
                     onClick={() => setStickerCat(id)}
-                    className={`min-h-[36px] rounded-xl text-xs font-semibold cursor-pointer border ${
+                    className={`min-h-[36px] px-3 rounded-xl text-xs font-semibold cursor-pointer border whitespace-nowrap shrink-0 ${
                       stickerCat === id
                         ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
                         : 'bg-[#1a1e28] border-white/10 text-neutral-300'
@@ -584,7 +806,7 @@ export function MobileBottomSheet({
                   </button>
                 ))}
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                 {filteredStickers.map((st) => (
                   <button
                     key={st.type}
@@ -593,20 +815,17 @@ export function MobileBottomSheet({
                       onAddSticker(st.type);
                       onClose();
                     }}
-                    className="min-h-[66px] p-3 rounded-2xl bg-[#1a1e28] border border-white/10 active:border-[#f24957] text-start flex flex-col justify-between gap-1.5 cursor-pointer"
+                    className="min-h-[76px] p-2.5 rounded-2xl bg-[#1a1e28] border border-white/10 active:border-[#f24957] flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
                   >
-                    <span
-                      className="w-3.5 h-3.5 rounded-sm"
-                      style={{ backgroundColor: st.accentColor }}
-                    />
-                    <div>
-                      <div className="text-xs font-bold text-white truncate">
-                        {lang === 'ar' ? st.nameAr : st.nameEn}
-                      </div>
-                      <div className="text-[10px] text-neutral-400 truncate">
-                        {lang === 'ar' ? st.defaultLabelAr : st.defaultLabelEn}
-                      </div>
+                    <div
+                      className="w-11 h-11 rounded-xl bg-white/[0.05] border border-white/10 flex items-center justify-center shrink-0"
+                      style={{ boxShadow: `0 0 14px ${st.accentColor}26` }}
+                    >
+                      <StickerIcon type={st.type} color={st.accentColor} className="w-6 h-6" />
                     </div>
+                    <span className="text-[10px] font-semibold text-neutral-200 truncate max-w-full">
+                      {lang === 'ar' ? st.nameAr : st.nameEn}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -776,6 +995,17 @@ export function MobileBottomSheet({
                     onChange={(v) => patch((c) => ({ ...c, opacity: v / 100 }))}
                     onCommit={() => patch((c) => c, true)}
                   />
+                  {selectedClip.track === 'pip' && (
+                    <TouchSlider
+                      label={t(lang, 'cornerRadius')}
+                      value={selectedClip.borderRadius ?? 22}
+                      min={0}
+                      max={90}
+                      unit="px"
+                      onChange={(v) => patch((c) => ({ ...c, borderRadius: v }))}
+                      onCommit={() => patch((c) => c, true)}
+                    />
+                  )}
                   {selectedClip.kind === 'video' && (
                     <>
                       <TouchSlider
@@ -809,6 +1039,7 @@ export function MobileBottomSheet({
                         <VolumeX className="w-4 h-4" />
                         <span>{t(lang, 'muteClipAudio')}</span>
                       </button>
+                      {renderAudioDspSection()}
                     </>
                   )}
                   <div className="grid grid-cols-4 gap-1.5 pt-1">
@@ -1004,10 +1235,10 @@ export function MobileBottomSheet({
                 className="w-full rounded-2xl bg-[#0e1015] border border-white/12 focus:border-[#f24957] focus:outline-none p-3 text-sm text-white"
               />
 
-              {/* Font Picker */}
+              {/* Font Picker (16 Arabic & English Fonts with Live Samples) */}
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-neutral-300 block">{t(lang, 'fontFamily')}</label>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                   {TEXT_FONT_OPTIONS.map((font) => (
                     <button
                       key={font.id}
@@ -1015,14 +1246,19 @@ export function MobileBottomSheet({
                       onClick={() =>
                         patch((c) => (c.text ? { ...c, text: { ...c.text, fontFamily: font.id as TextFontFamily } } : c), true)
                       }
-                      style={{ fontFamily: font.id }}
-                      className={`min-h-[38px] px-3 rounded-xl border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                      className={`min-h-[48px] px-3 py-1.5 rounded-xl border whitespace-nowrap shrink-0 cursor-pointer flex flex-col items-start justify-center ${
                         selectedClip.text?.fontFamily === font.id
-                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-bold'
+                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                       }`}
                     >
-                      {font.id}
+                      <span
+                        className="text-sm font-bold leading-tight"
+                        style={{ fontFamily: font.id }}
+                      >
+                        {lang === 'ar' ? font.sampleAr : font.sampleEn}
+                      </span>
+                      <span className="text-[10px] text-neutral-400 leading-tight">{font.id}</span>
                     </button>
                   ))}
                 </div>
@@ -1133,13 +1369,14 @@ export function MobileBottomSheet({
                     onClick={() =>
                       patch((c) => (c.text ? { ...c, text: { ...c.text, animation: anim } } : c), true)
                     }
-                    className={`min-h-[40px] rounded-xl border text-xs cursor-pointer ${
+                    className={`min-h-[58px] p-2 rounded-xl border text-[11px] flex flex-col items-center justify-center gap-1.5 cursor-pointer ${
                       selectedClip.text?.animation === anim
                         ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-semibold'
                         : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                     }`}
                   >
-                    {label}
+                    <TextAnimPreviewBadge anim={anim} />
+                    <span className="truncate max-w-full">{label}</span>
                   </button>
                 ))}
               </div>
@@ -1148,20 +1385,9 @@ export function MobileBottomSheet({
 
           {sheet === 'inspector' && selectedClip && selectedClip.kind === 'sticker' && selectedClip.sticker && (
             <div className="space-y-4">
-              <input
-                type="text"
-                value={selectedClip.sticker.label}
-                onChange={(e) =>
-                  patch(
-                    (c) =>
-                      c.sticker
-                        ? { ...c, name: e.target.value || c.name, sticker: { ...c.sticker, label: e.target.value } }
-                        : c,
-                    true
-                  )
-                }
-                className="w-full min-h-[46px] rounded-2xl bg-[#0e1015] border border-white/12 px-3.5 text-sm text-white"
-              />
+              <p className="text-[11px] text-neutral-400 bg-white/[0.04] border border-white/[0.07] rounded-xl px-3 py-2">
+                {t(lang, 'resizeHint')}
+              </p>
               <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar py-1">
                 {SWATCHES.map((col) => (
                   <button
@@ -1180,56 +1406,78 @@ export function MobileBottomSheet({
               <TouchSlider
                 label={t(lang, 'scale')}
                 value={Math.round(selectedClip.scale * 100)}
-                min={40}
-                max={220}
+                min={25}
+                max={350}
                 unit="%"
                 onChange={(v) => patch((c) => ({ ...c, scale: v / 100 }))}
+                onCommit={() => patch((c) => c, true)}
+              />
+              <TouchSlider
+                label={t(lang, 'rotation')}
+                value={selectedClip.rotation}
+                min={-180}
+                max={180}
+                unit="°"
+                onChange={(v) => patch((c) => ({ ...c, rotation: v }))}
+                onCommit={() => patch((c) => c, true)}
+              />
+              <TouchSlider
+                label={t(lang, 'opacity')}
+                value={Math.round(selectedClip.opacity * 100)}
+                min={10}
+                max={100}
+                unit="%"
+                onChange={(v) => patch((c) => ({ ...c, opacity: v / 100 }))}
                 onCommit={() => patch((c) => c, true)}
               />
             </div>
           )}
 
           {sheet === 'inspector' && selectedClip && selectedClip.kind === 'audio' && (
-            <div className="space-y-3">
-              <TouchSlider
-                label={t(lang, 'volume')}
-                value={Math.round(selectedClip.volume * 100)}
-                min={0}
-                max={200}
-                unit="%"
-                onChange={(v) => patch((c) => ({ ...c, volume: v / 100 }))}
-                onCommit={() => patch((c) => c, true)}
-              />
-              <TouchSlider
-                label={t(lang, 'fadeIn')}
-                value={selectedClip.fadeIn}
-                min={0}
-                max={4}
-                step={0.1}
-                unit="s"
-                onChange={(v) => patch((c) => ({ ...c, fadeIn: v }))}
-                onCommit={() => patch((c) => c, true)}
-              />
-              <TouchSlider
-                label={t(lang, 'fadeOut')}
-                value={selectedClip.fadeOut}
-                min={0}
-                max={4}
-                step={0.1}
-                unit="s"
-                onChange={(v) => patch((c) => ({ ...c, fadeOut: v }))}
-                onCommit={() => patch((c) => c, true)}
-              />
-              <TouchSlider
-                label={t(lang, 'speed')}
-                value={selectedClip.speed}
-                min={0.5}
-                max={2}
-                step={0.1}
-                unit="x"
-                onChange={(v) => patch((c) => ({ ...c, speed: v }))}
-                onCommit={() => patch((c) => c, true)}
-              />
+            <div className="space-y-4">
+              <div className="space-y-2.5">
+                <TouchSlider
+                  label={t(lang, 'volume')}
+                  value={Math.round(selectedClip.volume * 100)}
+                  min={0}
+                  max={200}
+                  unit="%"
+                  onChange={(v) => patch((c) => ({ ...c, volume: v / 100 }))}
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <TouchSlider
+                  label={t(lang, 'fadeIn')}
+                  value={selectedClip.fadeIn}
+                  min={0}
+                  max={4}
+                  step={0.1}
+                  unit="s"
+                  onChange={(v) => patch((c) => ({ ...c, fadeIn: v }))}
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <TouchSlider
+                  label={t(lang, 'fadeOut')}
+                  value={selectedClip.fadeOut}
+                  min={0}
+                  max={4}
+                  step={0.1}
+                  unit="s"
+                  onChange={(v) => patch((c) => ({ ...c, fadeOut: v }))}
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <TouchSlider
+                  label={t(lang, 'speed')}
+                  value={selectedClip.speed}
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  unit="x"
+                  onChange={(v) => patch((c) => ({ ...c, speed: v }))}
+                  onCommit={() => patch((c) => c, true)}
+                />
+              </div>
+
+              {renderAudioDspSection()}
             </div>
           )}
         </div>

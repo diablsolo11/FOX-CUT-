@@ -3,14 +3,22 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
+  AudioWaveform,
   FlipHorizontal,
   FlipVertical,
   RotateCcw,
   RotateCw,
+  ShieldCheck,
   Sparkles,
   VolumeX,
 } from 'lucide-react';
-import { ASPECT_RATIO_OPTIONS, DEFAULT_ADJUSTMENTS, TEXT_FONT_OPTIONS } from '../data/presets';
+import {
+  ASPECT_RATIO_OPTIONS,
+  DEFAULT_ADJUSTMENTS,
+  DEFAULT_AUDIO_FX,
+  TEXT_FONT_OPTIONS,
+  VOICE_EFFECT_OPTIONS,
+} from '../data/presets';
 import { formatTimecode } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import {
@@ -23,6 +31,7 @@ import {
   TextFontFamily,
   TimelineClip,
 } from '../types/editor';
+import { TextAnimPreviewBadge } from './EffectPreviews';
 
 interface InspectorPanelProps {
   project: EditorProject;
@@ -180,6 +189,152 @@ export function InspectorPanel({
 
   const patch = (updater: (c: TimelineClip) => TimelineClip, commit = false) => {
     onUpdateClip(selectedClip.id, updater, commit);
+  };
+
+  const renderAudioDspSection = () => {
+    const fx = selectedClip.audioFx || DEFAULT_AUDIO_FX;
+    const denoiseStrength = fx.denoiseStrength ?? 82;
+    return (
+      <div className="border-t border-white/[0.08] pt-4 space-y-3">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-neutral-200">
+          <AudioWaveform className="w-3.5 h-3.5 text-[#f24957]" />
+          <span>{t(lang, 'audioFiltersTitle')}</span>
+        </div>
+
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() =>
+              patch(
+                (c) => ({
+                  ...c,
+                  audioFx: {
+                    ...(c.audioFx || DEFAULT_AUDIO_FX),
+                    denoise: !fx.denoise,
+                    denoiseStrength: c.audioFx?.denoiseStrength ?? 82,
+                  },
+                }),
+                true
+              )
+            }
+            className={`w-full px-3 py-2 rounded-md border text-[11px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+              fx.denoise
+                ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-300 font-semibold'
+                : 'bg-[#181b23] border-white/[0.08] text-neutral-300 hover:border-white/20'
+            }`}
+          >
+            <span className="flex items-center gap-1.5 text-start min-w-0">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span className="min-w-0">
+                <span className="block truncate">{t(lang, 'audioDenoise')}</span>
+                <span className="block text-[9px] font-normal text-neutral-400 truncate">
+                  {t(lang, 'audioDenoiseDesc')}
+                </span>
+              </span>
+            </span>
+            <span className="text-[10px] font-mono-tabular shrink-0">{fx.denoise ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {fx.denoise && (
+            <div className="px-2.5 py-2 rounded-md bg-emerald-500/8 border border-emerald-400/25">
+              <SliderRow
+                label={t(lang, 'audioDenoiseStrength')}
+                value={denoiseStrength}
+                min={20}
+                max={100}
+                unit="%"
+                onChange={(v) =>
+                  patch((c) => ({
+                    ...c,
+                    audioFx: { ...(c.audioFx || DEFAULT_AUDIO_FX), denoise: true, denoiseStrength: v },
+                  }))
+                }
+                onCommit={() => patch((c) => c, true)}
+              />
+            </div>
+          )}
+
+          {(
+            [
+              ['voiceEnhance', t(lang, 'audioVoiceClarity')],
+              ['bassBoost', t(lang, 'audioBassBoost')],
+            ] as const
+          ).map(([flag, label]) => {
+            const active = Boolean(fx[flag]);
+            return (
+              <button
+                key={flag}
+                type="button"
+                onClick={() =>
+                  patch(
+                    (c) => ({
+                      ...c,
+                      audioFx: {
+                        ...(c.audioFx || DEFAULT_AUDIO_FX),
+                        [flag]: !active,
+                      },
+                    }),
+                    true
+                  )
+                }
+                className={`w-full px-3 py-2 rounded-md border text-[11px] flex items-center justify-between cursor-pointer transition-colors ${
+                  active
+                    ? 'bg-[#f24957]/15 border-[#f24957]/70 text-[#ff8a94] font-semibold'
+                    : 'bg-[#181b23] border-white/[0.08] text-neutral-300 hover:border-white/20'
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                </span>
+                <span className="text-[10px] font-mono-tabular">{active ? 'ON' : 'OFF'}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="space-y-1.5 pt-1">
+          <span className="text-[11px] text-neutral-300 block">
+            {t(lang, 'audioVoiceEffect')}
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {VOICE_EFFECT_OPTIONS.map((opt) => {
+              const active = (fx.voiceEffect || 'none') === opt.id;
+              const isFeatured = Boolean(opt.featured);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    patch(
+                      (c) => ({
+                        ...c,
+                        audioFx: {
+                          ...(c.audioFx || DEFAULT_AUDIO_FX),
+                          voiceEffect: opt.id,
+                        },
+                      }),
+                      true
+                    )
+                  }
+                  className={`py-1.5 px-2 rounded-md border text-[11px] cursor-pointer transition-colors truncate ${
+                    active
+                      ? isFeatured
+                        ? 'bg-gradient-to-r from-[#d92b3a] to-[#b91c1c] border-amber-300 text-white font-bold'
+                        : 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
+                      : isFeatured
+                      ? 'bg-[#26141a] border-[#f24957]/50 text-amber-200 font-semibold hover:border-[#f24957]'
+                      : 'bg-[#181b23] border-white/[0.08] text-neutral-300 hover:border-white/20'
+                  }`}
+                >
+                  {lang === 'ar' ? opt.nameAr : opt.nameEn}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -358,6 +513,18 @@ export function InspectorPanel({
                   onCommit={() => patch((c) => c, true)}
                 />
 
+                {selectedClip.track === 'pip' && (
+                  <SliderRow
+                    label={t(lang, 'cornerRadius')}
+                    value={selectedClip.borderRadius ?? 22}
+                    min={0}
+                    max={90}
+                    unit="px"
+                    onChange={(v) => patch((c) => ({ ...c, borderRadius: v }))}
+                    onCommit={() => patch((c) => c, true)}
+                  />
+                )}
+
                 <div className="space-y-1.5 pt-1">
                   <span className="text-[11px] text-neutral-300 block">{t(lang, 'flip')}</span>
                   <div className="grid grid-cols-3 gap-1.5">
@@ -432,6 +599,7 @@ export function InspectorPanel({
                       <VolumeX className="w-3.5 h-3.5" />
                       <span>{t(lang, 'muteClipAudio')}</span>
                     </button>
+                    {renderAudioDspSection()}
                   </div>
                 )}
               </>
@@ -799,13 +967,14 @@ export function InspectorPanel({
                   onClick={() =>
                     patch((c) => (c.text ? { ...c, text: { ...c.text, animation: anim } } : c), true)
                   }
-                  className={`py-1.5 px-1.5 rounded border text-[11px] cursor-pointer ${
+                  className={`py-1.5 px-1.5 rounded border text-[10px] flex flex-col items-center justify-center gap-1 cursor-pointer ${
                     selectedClip.text?.animation === anim
                       ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
                       : 'bg-[#181b23] border-white/[0.07] text-neutral-300'
                   }`}
                 >
-                  {label}
+                  <TextAnimPreviewBadge anim={anim} />
+                  <span className="truncate max-w-full">{label}</span>
                 </button>
               ))}
             </div>
@@ -825,25 +994,9 @@ export function InspectorPanel({
 
       {selectedClip.kind === 'sticker' && selectedClip.sticker && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          <div className="space-y-1.5">
-            <label className="text-[11px] text-neutral-300 block">
-              {t(lang, 'stickerLabel')}
-            </label>
-            <input
-              type="text"
-              value={selectedClip.sticker.label}
-              onChange={(e) =>
-                patch(
-                  (c) =>
-                    c.sticker
-                      ? { ...c, name: e.target.value || c.name, sticker: { ...c.sticker, label: e.target.value } }
-                      : c,
-                  true
-                )
-              }
-              className="w-full rounded-md bg-[#181b23] border border-white/10 focus:border-[#f24957] focus:outline-none px-2.5 py-2 text-xs text-white"
-            />
-          </div>
+          <p className="text-[11px] text-neutral-400 bg-white/[0.04] border border-white/[0.07] rounded-md px-2.5 py-2">
+            {t(lang, 'resizeHint')}
+          </p>
 
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'accentColor')}</span>
@@ -872,8 +1025,8 @@ export function InspectorPanel({
           <SliderRow
             label={t(lang, 'scale')}
             value={Math.round(selectedClip.scale * 100)}
-            min={40}
-            max={220}
+            min={25}
+            max={350}
             unit="%"
             onChange={(v) => patch((c) => ({ ...c, scale: v / 100 }))}
             onCommit={() => patch((c) => c, true)}
@@ -882,8 +1035,8 @@ export function InspectorPanel({
           <SliderRow
             label={t(lang, 'rotation')}
             value={selectedClip.rotation}
-            min={-90}
-            max={90}
+            min={-180}
+            max={180}
             unit="°"
             onChange={(v) => patch((c) => ({ ...c, rotation: v }))}
             onCommit={() => patch((c) => c, true)}
@@ -945,6 +1098,8 @@ export function InspectorPanel({
             onChange={(v) => patch((c) => ({ ...c, speed: v }))}
             onCommit={() => patch((c) => c, true)}
           />
+
+          {renderAudioDspSection()}
         </div>
       )}
     </aside>

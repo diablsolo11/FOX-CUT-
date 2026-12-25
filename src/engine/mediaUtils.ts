@@ -5,7 +5,7 @@ export function getCanvasDimensions(
   quality: 'preview' | '720p' | '1080p' | '2k' = 'preview'
 ): { width: number; height: number } {
   const scale =
-    quality === '2k' ? 1.3333 : quality === '1080p' ? 1 : quality === '720p' ? 0.6667 : 0.6667;
+    quality === '2k' ? 1.3333 : quality === '1080p' ? 1 : quality === '720p' ? 0.6667 : 0.5;
   const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
   switch (aspectRatio) {

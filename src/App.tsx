@@ -36,13 +36,36 @@ import {
 
 const STORAGE_KEY = 'redfox_foxcut_projects_v1';
 
+function normalizeProject(p: EditorProject): EditorProject {
+  const maxPip = (p.clips || [])
+    .filter((c) => c.track === 'pip')
+    .reduce((m, c) => Math.max(m, (c.laneIndex ?? 0) + 1), 0);
+  const maxAudio = (p.clips || [])
+    .filter((c) => c.track === 'audio')
+    .reduce((m, c) => Math.max(m, (c.laneIndex ?? 0) + 1), 1);
+  return {
+    ...p,
+    tracks: {
+      overlay: p.tracks?.overlay || { muted: false, hidden: false, locked: false },
+      pip: p.tracks?.pip || { muted: false, hidden: false, locked: false },
+      video: p.tracks?.video || { muted: false, hidden: false, locked: false },
+      audio: p.tracks?.audio || { muted: false, hidden: false, locked: false },
+    },
+    trackCounts: {
+      pip: maxPip,
+      audio: Math.max(1, p.trackCounts?.audio ?? 1, maxAudio),
+      overlay: Math.max(1, p.trackCounts?.overlay ?? 1),
+    },
+  };
+}
+
 function loadSavedProjects(lang: Language): EditorProject[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as EditorProject[];
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed;
+        return parsed.map(normalizeProject);
       }
     }
   } catch {
@@ -212,8 +235,14 @@ export default function App() {
             activeSrcs.add(clip.src || '');
             const localTime = (clip.trimStart || 0) + (time - clip.start) * clip.speed;
             const bounded = Math.max(0, Math.min((video.duration || localTime) - 0.02, localTime));
-            video.muted = isMuted || clip.muted || project.tracks.video.muted;
-            video.volume = Math.max(0, Math.min(1, clip.volume));
+            const effectiveMuted = isMuted || clip.muted || Boolean(project.tracks[clip.track]?.muted);
+            const routed =
+              (playing || audioEngine.hasActiveAudioFx(clip.audioFx)) &&
+              audioEngine.syncVideoAudioFx(video, clip, effectiveMuted);
+            if (!routed) {
+              video.muted = effectiveMuted;
+              video.volume = Math.max(0, Math.min(1, clip.volume));
+            }
             video.playbackRate = Math.max(0.25, Math.min(4, clip.speed));
 
             if (playing) {
@@ -238,7 +267,7 @@ export default function App() {
         }
       });
     },
-    [project.clips, project.tracks.video.muted, isMuted]
+    [project.clips, project.tracks, isMuted]
   );
 
   // Main real-time playback loop
@@ -323,21 +352,50 @@ export default function App() {
     });
   }, []);
 
-  // Add media asset to appropriate track
+  // Add media asset to appropriate track & target lane
   const handleAddMediaToTimeline = useCallback(
-    (asset: MediaAsset) => {
+    (asset: MediaAsset, targetLane?: number) => {
       const track: TrackType = asset.kind === 'audio' ? 'audio' : 'video';
-      const trackClips = project.clips.filter((c) => c.track === track);
-      const endOfTrack = trackClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
-      const insertStart =
-        track === 'audio' && (asset.id.startsWith('sfx-') || asset.id.startsWith('voice-'))
-          ? currentTime
-          : endOfTrack;
+      const dur = Number(Math.max(0.6, asset.duration).toFixed(2));
+      let laneIndex = track === 'audio' ? Math.max(0, targetLane ?? 0) : 0;
+
+      const laneClips = project.clips.filter(
+        (c) => c.track === track && (c.laneIndex ?? 0) === laneIndex
+      );
+      const endOfLane = laneClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+
+      let insertStart = endOfLane;
+      if (track === 'audio') {
+        const wantsPlayhead =
+          targetLane !== undefined || asset.id.startsWith('sfx-') || asset.id.startsWith('voice-');
+        if (wantsPlayhead) {
+          const overlapsAtPlayhead = (lIdx: number) =>
+            project.clips.some(
+              (c) =>
+                c.track === 'audio' &&
+                (c.laneIndex ?? 0) === lIdx &&
+                currentTime < c.start + c.duration - 0.05 &&
+                currentTime + dur > c.start + 0.05
+            );
+          if (targetLane !== undefined) {
+            insertStart = overlapsAtPlayhead(laneIndex) ? endOfLane : currentTime;
+          } else {
+            // Auto-stack onto the first free audio lane at playhead if A1 is occupied
+            let freeLane = 0;
+            while (freeLane < 11 && overlapsAtPlayhead(freeLane)) {
+              freeLane += 1;
+            }
+            laneIndex = freeLane;
+            insertStart = currentTime;
+          }
+        }
+      }
 
       const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
       const newClip = createBaseClip({
         id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         track,
+        laneIndex,
         kind: asset.kind,
         name: displayName,
         assetId: asset.id,
@@ -346,21 +404,150 @@ export default function App() {
         synthPresetId: asset.synthPresetId,
         waveform: asset.waveform,
         start: Number(insertStart.toFixed(2)),
-        duration: Number(Math.max(0.6, asset.duration).toFixed(2)),
+        duration: dur,
         mediaDuration: asset.kind === 'image' ? 30 : asset.duration,
         motion: asset.kind === 'image' ? 'zoom-in' : 'none',
-        transitionIn: track === 'video' && trackClips.length > 0 ? 'crossfade' : 'none',
+        transitionIn: track === 'video' && laneClips.length > 0 ? 'crossfade' : 'none',
       });
 
-      commitProject((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
+      commitProject((prev) => {
+        const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+        return {
+          ...prev,
+          clips: [...prev.clips, newClip],
+          trackCounts:
+            track === 'audio'
+              ? { ...counts, audio: Math.max(counts.audio ?? 1, laneIndex + 1) }
+              : counts,
+        };
+      });
       setSelectedClipId(newClip.id);
     },
     [project.clips, currentTime, lang, commitProject]
   );
 
-  // File import handler (real local videos, photos, audio from phone)
+  // Add visual asset as a floating Picture-in-Picture (PiP) video overlay layer above main video (V2, V3, V4...)
+  const handleAddMediaAsPip = useCallback(
+    (asset: MediaAsset, targetLane?: number) => {
+      if (asset.kind === 'audio') {
+        handleAddMediaToTimeline(asset, targetLane);
+        return;
+      }
+      const dur = Number(Math.max(0.6, asset.duration).toFixed(2));
+      let laneIndex = targetLane ?? 0;
+      if (targetLane === undefined) {
+        // Automatically stack onto the first non-overlapping PiP lane if V2 is occupied at playhead
+        const overlapsPip = (lIdx: number) =>
+          project.clips.some(
+            (c) =>
+              c.track === 'pip' &&
+              (c.laneIndex ?? 0) === lIdx &&
+              currentTime < c.start + c.duration - 0.05 &&
+              currentTime + dur > c.start + 0.05
+          );
+        while (laneIndex < 11 && overlapsPip(laneIndex)) {
+          laneIndex += 1;
+        }
+      }
+      const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
+      const newClip = createBaseClip({
+        id: `pip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        track: 'pip',
+        laneIndex,
+        kind: asset.kind,
+        name: displayName,
+        assetId: asset.id,
+        src: asset.src,
+        thumbnail: asset.thumbnail,
+        start: Number(currentTime.toFixed(2)),
+        duration: dur,
+        mediaDuration: asset.kind === 'image' ? 30 : asset.duration,
+        x: 0.5,
+        y: Math.max(0.24, 0.45 - laneIndex * 0.05),
+        scale: 0.48,
+        borderRadius: 24,
+        transitionIn: 'zoom-in',
+        transitionDuration: 0.45,
+      });
+
+      commitProject((prev) => {
+        const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+        return {
+          ...prev,
+          clips: [...prev.clips, newClip],
+          trackCounts: {
+            ...counts,
+            pip: Math.max(counts.pip ?? 0, laneIndex + 1),
+          },
+        };
+      });
+      setSelectedClipId(newClip.id);
+    },
+    [project.clips, currentTime, lang, commitProject, handleAddMediaToTimeline]
+  );
+
+  // Add/Remove unlimited V (PiP) and A (Audio) lanes (V starts at 0 extra lanes -> only V1; A starts at 1 -> A1)
+  const handleAddTrackLane = useCallback(
+    (track: 'pip' | 'audio') => {
+      commitProject((prev) => {
+        const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+        const minCount = track === 'pip' ? 0 : 1;
+        const maxUsed = prev.clips
+          .filter((c) => c.track === track)
+          .reduce((m, c) => Math.max(m, (c.laneIndex ?? 0) + 1), minCount);
+        const currentCount = Math.max(counts[track] ?? minCount, maxUsed);
+        const nextCount = Math.min(12, currentCount + 1);
+        return {
+          ...prev,
+          trackCounts: {
+            ...counts,
+            [track]: nextCount,
+          },
+        };
+      });
+    },
+    [commitProject]
+  );
+
+  const handleRemoveTrackLane = useCallback(
+    (track: 'pip' | 'audio', laneIndex: number) => {
+      commitProject((prev) => {
+        const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+        const minCount = track === 'pip' ? 0 : 1;
+        const hasClips = prev.clips.some(
+          (c) => c.track === track && (c.laneIndex ?? 0) === laneIndex
+        );
+        if (hasClips) return prev;
+        const nextClips = prev.clips.map((c) =>
+          c.track === track && (c.laneIndex ?? 0) > laneIndex
+            ? { ...c, laneIndex: (c.laneIndex ?? 0) - 1 }
+            : c
+        );
+        const maxUsed = nextClips
+          .filter((c) => c.track === track)
+          .reduce((m, c) => Math.max(m, (c.laneIndex ?? 0) + 1), minCount);
+        const nextCount = Math.max(minCount, maxUsed, (counts[track] ?? minCount) - 1);
+        return {
+          ...prev,
+          clips: nextClips,
+          trackCounts: {
+            ...counts,
+            [track]: nextCount,
+          },
+        };
+      });
+    },
+    [commitProject]
+  );
+
+  // File import handler (real local videos, photos, audio from phone; supports Main Track, PiP Lanes, and Audio Lanes)
   const handleImportFiles = useCallback(
-    async (files: FileList | null, autoAddToTimeline = false) => {
+    async (
+      files: FileList | null,
+      autoAddToTimeline = false,
+      targetTrack: 'video' | 'pip' = 'video',
+      targetLane?: number
+    ) => {
       if (!files || files.length === 0) return;
       const created: MediaAsset[] = [];
       for (const file of Array.from(files)) {
@@ -370,26 +557,32 @@ export default function App() {
       if (created.length > 0) {
         setUploadedAssets((prev) => [...created, ...prev]);
         if (autoAddToTimeline) {
-          let videoCursor = project.clips
-            .filter((c) => c.track === 'video')
-            .reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+          const resolvedLane = Math.max(0, targetLane ?? 0);
+          let videoCursor =
+            targetTrack === 'pip'
+              ? currentTime
+              : project.clips
+                  .filter((c) => c.track === 'video')
+                  .reduce((m, c) => Math.max(m, c.start + c.duration), 0);
           let audioCursor =
             created.every((a) => a.kind === 'audio')
               ? currentTime
               : project.clips
-                  .filter((c) => c.track === 'audio')
+                  .filter((c) => c.track === 'audio' && (c.laneIndex ?? 0) === resolvedLane)
                   .reduce((m, c) => Math.max(m, c.start + c.duration), 0);
 
           const addedClips: TimelineClip[] = created.map((asset, idx) => {
             const isAudio = asset.kind === 'audio';
+            const isPip = !isAudio && targetTrack === 'pip';
             const start = isAudio ? audioCursor : videoCursor;
             const dur = Number(Math.max(0.6, asset.duration).toFixed(2));
             if (isAudio) audioCursor += dur;
             else videoCursor += dur;
 
             return createBaseClip({
-              id: `clip-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-              track: isAudio ? 'audio' : 'video',
+              id: `${isPip ? 'pip' : 'clip'}-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+              track: isAudio ? 'audio' : isPip ? 'pip' : 'video',
+              laneIndex: isAudio || isPip ? resolvedLane : 0,
               kind: asset.kind,
               name: asset.name,
               assetId: asset.id,
@@ -399,12 +592,32 @@ export default function App() {
               start: Number(start.toFixed(2)),
               duration: dur,
               mediaDuration: asset.kind === 'image' ? 30 : asset.duration,
-              motion: asset.kind === 'image' ? 'zoom-in' : 'none',
-              transitionIn: !isAudio && (videoCursor > dur || idx > 0) ? 'crossfade' : 'none',
+              scale: isPip ? 0.48 : 1,
+              y: isPip ? 0.45 : 0.5,
+              borderRadius: isPip ? 24 : 0,
+              motion: !isPip && asset.kind === 'image' ? 'zoom-in' : 'none',
+              transitionIn: isPip
+                ? 'zoom-in'
+                : !isAudio && (videoCursor > dur || idx > 0)
+                ? 'crossfade'
+                : 'none',
             });
           });
 
-          commitProject((prev) => ({ ...prev, clips: [...prev.clips, ...addedClips] }));
+          commitProject((prev) => {
+            const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+            const hasPipAdded = addedClips.some((c) => c.track === 'pip');
+            const hasAudioAdded = addedClips.some((c) => c.track === 'audio');
+            return {
+              ...prev,
+              clips: [...prev.clips, ...addedClips],
+              trackCounts: {
+                ...counts,
+                pip: hasPipAdded ? Math.max(counts.pip ?? 0, resolvedLane + 1) : (counts.pip ?? 0),
+                audio: hasAudioAdded ? Math.max(counts.audio ?? 1, resolvedLane + 1) : (counts.audio ?? 1),
+              },
+            };
+          });
           if (addedClips[0]) setSelectedClipId(addedClips[0].id);
         }
       }
@@ -412,13 +625,42 @@ export default function App() {
     [project.clips, currentTime, commitProject]
   );
 
+  // Align clips sequentially edge-to-edge on the active track & lane (close all gaps after splitting/deleting/trimming)
+  const handleAlignTrackClips = useCallback(() => {
+    const targetTrack: TrackType = selectedClip ? selectedClip.track : 'video';
+    const targetLaneIdx = selectedClip ? selectedClip.laneIndex ?? 0 : 0;
+    if (project.tracks[targetTrack]?.locked) return;
+
+    commitProject((prev) => {
+      const sortedTrack = prev.clips
+        .filter((c) => c.track === targetTrack && (c.laneIndex ?? 0) === targetLaneIdx)
+        .sort((a, b) => a.start - b.start);
+      if (sortedTrack.length === 0) return prev;
+
+      let cursor = targetTrack === 'video' ? 0 : sortedTrack[0].start;
+
+      const startById = new Map<string, number>();
+      sortedTrack.forEach((c) => {
+        startById.set(c.id, Number(cursor.toFixed(3)));
+        cursor += c.duration;
+      });
+
+      return {
+        ...prev,
+        clips: prev.clips.map((c) =>
+          startById.has(c.id) ? { ...c, start: startById.get(c.id)! } : c
+        ),
+      };
+    });
+  }, [selectedClip, project.tracks, commitProject]);
+
   // Add recorded microphone voiceover directly to the audio track at playhead
   const handleAddRecordedAudio = useCallback(
-    async (blob: Blob) => {
+    async (blob: Blob, targetLane?: number) => {
       const label = lang === 'ar' ? 'تعليق صوتي' : 'Voiceover';
       const asset = await createAudioAssetFromBlob(blob, `${label} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
       setUploadedAssets((prev) => [asset, ...prev]);
-      handleAddMediaToTimeline(asset);
+      handleAddMediaToTimeline(asset, targetLane);
     },
     [lang, handleAddMediaToTimeline]
   );
@@ -521,25 +763,26 @@ export default function App() {
     [currentTime, commitProject]
   );
 
-  // Add Sticker overlay at playhead
+  // Add pure icon-only Sticker overlay centered at playhead (user resizes freely on canvas or slider)
   const handleAddSticker = useCallback(
     (type: StickerType) => {
       const preset = STICKER_PRESETS.find((s) => s.type === type);
       if (!preset) return;
-      const label = lang === 'ar' ? preset.defaultLabelAr : preset.defaultLabelEn;
+      const clipName = lang === 'ar' ? preset.nameAr : preset.nameEn;
       const newClip = createBaseClip({
         id: `sticker-${Date.now()}`,
         track: 'overlay',
         kind: 'sticker',
-        name: label,
+        name: clipName,
         start: Number(currentTime.toFixed(2)),
         duration: 3.5,
         mediaDuration: 30,
-        x: type === 'frame' ? 0.5 : 0.28,
-        y: type === 'frame' ? 0.5 : 0.22,
+        x: 0.5,
+        y: 0.5,
+        scale: 1,
         sticker: {
           stickerType: type,
-          label,
+          label: '',
           accentColor: preset.accentColor,
           animation: 'pop',
         },
@@ -550,21 +793,22 @@ export default function App() {
     [currentTime, lang, commitProject]
   );
 
-  // Split selected clip at playhead
+  // Split selected clip at exact playhead position (keeps red playhead dead-aligned to the cut)
   const handleSplitAtPlayhead = useCallback(() => {
     if (!selectedClipId) return;
     const clip = project.clips.find((c) => c.id === selectedClipId);
     if (!clip || project.tracks[clip.track].locked) return;
-    if (currentTime <= clip.start + 0.25 || currentTime >= clip.start + clip.duration - 0.25) return;
+    const splitTime = Number(currentTime.toFixed(3));
+    if (splitTime <= clip.start + 0.15 || splitTime >= clip.start + clip.duration - 0.15) return;
 
-    const firstDur = Number((currentTime - clip.start).toFixed(3));
-    const secondDur = Number((clip.duration - firstDur).toFixed(3));
+    const firstDur = Number((splitTime - clip.start).toFixed(3));
+    const secondDur = Number((clip.start + clip.duration - splitTime).toFixed(3));
 
     const firstHalf: TimelineClip = { ...clip, duration: firstDur };
     const secondHalf: TimelineClip = {
       ...clip,
       id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      start: Number(currentTime.toFixed(3)),
+      start: splitTime,
       duration: secondDur,
       trimStart: Number((clip.trimStart + firstDur * clip.speed).toFixed(3)),
       transitionIn: 'none',
@@ -574,6 +818,8 @@ export default function App() {
       ...prev,
       clips: prev.clips.flatMap((c) => (c.id === clip.id ? [firstHalf, secondHalf] : [c])),
     }));
+    setCurrentTime(splitTime);
+    currentTimeRef.current = splitTime;
     setSelectedClipId(secondHalf.id);
   }, [selectedClipId, project.clips, project.tracks, currentTime, commitProject]);
 
@@ -622,11 +868,86 @@ export default function App() {
     [commitProject]
   );
 
-  // Filter / transition helpers from left sidebar
+  // Update clip timing & support vertical drag across unlimited V (V1, V2, V3...) and A (A1, A2, A3...) lanes
+  const handleUpdateClipTiming = useCallback(
+    (
+      clipId: string,
+      patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
+      commit = false
+    ) => {
+      const fn = (prev: EditorProject): EditorProject => {
+        const counts = prev.trackCounts || { pip: 0, audio: 1, overlay: 1 };
+        let nextPipCount = counts.pip ?? 0;
+        let nextAudioCount = counts.audio ?? 1;
+
+        const nextClips: TimelineClip[] = prev.clips.map((c): TimelineClip => {
+          if (c.id !== clipId) return c;
+          const nextTrack = patch.track ?? c.track;
+          const nextLane =
+            nextTrack === 'video'
+              ? 0
+              : Math.max(0, Math.min(11, patch.laneIndex ?? c.laneIndex ?? 0));
+
+          if (nextTrack === 'pip') {
+            nextPipCount = Math.max(nextPipCount, nextLane + 1);
+          } else if (nextTrack === 'audio') {
+            nextAudioCount = Math.max(nextAudioCount, nextLane + 1);
+          }
+
+          if (patch.track && patch.track !== c.track) {
+            if (patch.track === 'pip' && c.track === 'video') {
+              return {
+                ...c,
+                ...patch,
+                track: 'pip',
+                laneIndex: nextLane,
+                scale: c.scale === 1 ? 0.54 : c.scale,
+                y: c.y === 0.5 ? 0.44 : c.y,
+                borderRadius: c.borderRadius ? c.borderRadius : 22,
+              };
+            }
+            if (patch.track === 'video' && c.track === 'pip') {
+              return {
+                ...c,
+                ...patch,
+                track: 'video',
+                laneIndex: 0,
+                scale: 1,
+                x: 0.5,
+                y: 0.5,
+                borderRadius: 0,
+              };
+            }
+          }
+          return { ...c, ...patch, laneIndex: nextLane };
+        });
+
+        return {
+          ...prev,
+          clips: nextClips,
+          trackCounts:
+            nextPipCount !== counts.pip || nextAudioCount !== counts.audio
+              ? { ...counts, pip: nextPipCount, audio: nextAudioCount }
+              : counts,
+        };
+      };
+
+      if (commit) {
+        commitProject(fn);
+      } else {
+        setProject(fn);
+      }
+    },
+    [commitProject]
+  );
+
+  // Filter / transition helpers from left sidebar (works on Video & PiP layers)
   const handleApplyFilter = useCallback(
     (filterId: string) => {
       const target =
-        (selectedClip && selectedClip.track === 'video' ? selectedClip : null) ||
+        (selectedClip && (selectedClip.track === 'video' || selectedClip.track === 'pip')
+          ? selectedClip
+          : null) ||
         project.clips.find((c) => c.track === 'video' && currentTime >= c.start && currentTime < c.start + c.duration) ||
         project.clips.find((c) => c.track === 'video');
       if (!target) return;
@@ -639,7 +960,9 @@ export default function App() {
   const handleApplyTransition = useCallback(
     (transitionIn: TransitionType) => {
       const target =
-        (selectedClip && selectedClip.track === 'video' ? selectedClip : null) ||
+        (selectedClip && (selectedClip.track === 'video' || selectedClip.track === 'pip')
+          ? selectedClip
+          : null) ||
         project.clips.find((c) => c.track === 'video' && currentTime >= c.start && currentTime < c.start + c.duration) ||
         project.clips.find((c) => c.track === 'video');
       if (!target) return;
@@ -651,7 +974,7 @@ export default function App() {
 
   const handleChangeTransitionDuration = useCallback(
     (duration: number) => {
-      if (!selectedClip || selectedClip.track !== 'video') return;
+      if (!selectedClip || (selectedClip.track !== 'video' && selectedClip.track !== 'pip')) return;
       handleUpdateClip(selectedClip.id, (c) => ({ ...c, transitionDuration: duration }), false);
     },
     [selectedClip, handleUpdateClip]
@@ -789,9 +1112,9 @@ export default function App() {
         e.preventDefault();
         handleSeek(Math.min(Math.max(totalDuration, 0.1), currentTimeRef.current + 1 / project.fps));
       } else if (e.key === '=' || e.key === '+') {
-        setZoom((z) => Math.min(160, z + 15));
+        setZoom((z) => Math.min(240, z + 16));
       } else if (e.key === '-') {
-        setZoom((z) => Math.max(24, z - 15));
+        setZoom((z) => Math.max(16, z - 16));
       }
     };
 
@@ -832,7 +1155,7 @@ export default function App() {
           onCreateProjectWithFiles={(files, ar) => void handleCreateProjectWithFiles(files, ar)}
           onOpenProject={(p) => {
             stopPlayback();
-            setProject(p);
+            setProject(normalizeProject(p));
             setHistoryPast([]);
             setHistoryFuture([]);
             setCurrentTime(0);
@@ -872,6 +1195,7 @@ export default function App() {
           canUndo={historyPast.length > 0}
           canRedo={historyFuture.length > 0}
           zoom={zoom}
+          snapEnabled={snapEnabled}
           showDesktopSwitch={!isSmallViewport}
           onGoHome={() => {
             stopPlayback();
@@ -887,15 +1211,21 @@ export default function App() {
           onTogglePlay={handleTogglePlay}
           onSeek={handleSeek}
           onToggleMute={handleToggleMute}
+          onToggleSnap={() => setSnapEnabled((s) => !s)}
+          onChangeZoom={setZoom}
+          onAlignClips={handleAlignTrackClips}
           onUndo={handleUndo}
           onRedo={handleRedo}
           onSelectClip={setSelectedClipId}
           onSplitAtPlayhead={handleSplitAtPlayhead}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
-          onImportFiles={(files, autoAdd) => void handleImportFiles(files, autoAdd)}
-          onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
+          onImportFiles={(files, autoAdd, target, lane) => void handleImportFiles(files, autoAdd, target, lane)}
+          onAddRecordedAudio={(blob, lane) => void handleAddRecordedAudio(blob, lane)}
           onAddMediaToTimeline={handleAddMediaToTimeline}
+          onAddMediaAsPip={handleAddMediaAsPip}
+          onAddTrackLane={handleAddTrackLane}
+          onRemoveTrackLane={handleRemoveTrackLane}
           onAddTextPreset={handleAddTextPreset}
           onAddCaptions={handleAddCaptions}
           onAddSticker={handleAddSticker}
@@ -907,9 +1237,7 @@ export default function App() {
           }
           onChangeFps={(fps) => commitProject((prev) => ({ ...prev, fps }))}
           onUpdateClip={handleUpdateClip}
-          onUpdateClipTiming={(clipId, patch, commit) =>
-            handleUpdateClip(clipId, (c) => ({ ...c, ...patch }), commit)
-          }
+          onUpdateClipTiming={handleUpdateClipTiming}
         />
       ) : (
         <div className="h-screen w-screen flex flex-col bg-[#0c0b0e] text-[#f3f4f6] overflow-hidden">
@@ -938,9 +1266,10 @@ export default function App() {
               onChangeTab={setActiveTab}
               uploadedAssets={uploadedAssets}
               selectedClip={selectedClip}
-              onImportFiles={(files, autoAdd) => void handleImportFiles(files, autoAdd)}
+              onImportFiles={(files, autoAdd, target) => void handleImportFiles(files, autoAdd, target)}
               onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
               onAddMediaToTimeline={handleAddMediaToTimeline}
+              onAddMediaAsPip={handleAddMediaAsPip}
               onAddTextPreset={handleAddTextPreset}
               onAddCaptions={handleAddCaptions}
               onAddSticker={handleAddSticker}
@@ -956,6 +1285,7 @@ export default function App() {
               totalDuration={totalDuration}
               isPlaying={isPlaying}
               isMuted={isMuted}
+              snapEnabled={snapEnabled}
               selectedClipId={selectedClipId}
               mediaCache={mediaCacheRef.current}
               mediaVersion={mediaVersion}
@@ -971,6 +1301,9 @@ export default function App() {
               onSelectClip={setSelectedClipId}
               onUpdateClipPosition={(clipId, x, y, commit) =>
                 handleUpdateClip(clipId, (c) => ({ ...c, x, y }), commit)
+              }
+              onUpdateClipScale={(clipId, scale, commit) =>
+                handleUpdateClip(clipId, (c) => ({ ...c, scale }), commit)
               }
             />
 
@@ -1006,10 +1339,11 @@ export default function App() {
             onDuplicateSelected={handleDuplicateSelected}
             onDeleteSelected={handleDeleteSelected}
             onToggleSnap={() => setSnapEnabled((s) => !s)}
+            onAlignClips={handleAlignTrackClips}
+            onAddTrackLane={handleAddTrackLane}
+            onRemoveTrackLane={handleRemoveTrackLane}
             onChangeZoom={setZoom}
-            onUpdateClipTiming={(clipId, patch, commit) =>
-              handleUpdateClip(clipId, (c) => ({ ...c, ...patch }), commit)
-            }
+            onUpdateClipTiming={handleUpdateClipTiming}
             onToggleTrackFlag={handleToggleTrackFlag}
           />
         </div>
@@ -1033,7 +1367,7 @@ export default function App() {
         onClose={() => setShowProjects(false)}
         onOpenProject={(p) => {
           stopPlayback();
-          setProject(p);
+          setProject(normalizeProject(p));
           setHistoryPast([]);
           setHistoryFuture([]);
           setCurrentTime(0);

@@ -4,6 +4,7 @@ import {
   Captions,
   Film,
   FolderOpen,
+  Layers,
   Mic,
   Music,
   Palette,
@@ -29,11 +30,13 @@ import {
   Language,
   MediaAsset,
   SidebarTab,
+  StickerCategory,
   StickerType,
   TimelineClip,
   TransitionType,
 } from '../types/editor';
 import { AutoCaptionsPanel, CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
+import { StickerIcon, TextAnimPreviewBadge, TransitionPreviewThumb } from './EffectPreviews';
 
 interface LeftSidebarProps {
   lang: Language;
@@ -41,9 +44,10 @@ interface LeftSidebarProps {
   onChangeTab: (tab: SidebarTab) => void;
   uploadedAssets: MediaAsset[];
   selectedClip: TimelineClip | null;
-  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean) => void;
+  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean, targetTrack?: 'video' | 'pip') => void;
   onAddRecordedAudio: (blob: Blob) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
+  onAddMediaAsPip: (asset: MediaAsset) => void;
   onAddTextPreset: (templateId: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
@@ -61,6 +65,7 @@ export function LeftSidebar({
   onImportFiles,
   onAddRecordedAudio,
   onAddMediaToTimeline,
+  onAddMediaAsPip,
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
@@ -69,11 +74,12 @@ export function LeftSidebar({
   onChangeTransitionDuration,
 }: LeftSidebarProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pipFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
-  const [stickerCat, setStickerCat] = useState<'all' | 'social' | 'badge' | 'fx'>('all');
+  const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
@@ -134,7 +140,10 @@ export function LeftSidebar({
     }
   };
 
-  const selectedVisual = selectedClip && selectedClip.track === 'video' ? selectedClip : null;
+  const selectedVisual =
+    selectedClip && (selectedClip.track === 'video' || selectedClip.track === 'pip')
+      ? selectedClip
+      : null;
   const filteredStickers =
     stickerCat === 'all'
       ? STICKER_PRESETS
@@ -215,6 +224,30 @@ export function LeftSidebar({
               </p>
             </div>
 
+            <input
+              ref={pipFileInputRef}
+              type="file"
+              multiple
+              accept="video/*,image/*"
+              className="hidden"
+              onChange={(e) => {
+                onImportFiles(e.target.files, true, 'pip');
+                e.target.value = '';
+              }}
+            />
+
+            <button
+              type="button"
+              onClick={async () => {
+                await requestPhoneMediaPermissions();
+                pipFileInputRef.current?.click();
+              }}
+              className="w-full py-2 px-3 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-semibold text-sky-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>{t(lang, 'addPipOverlay')}</span>
+            </button>
+
             {uploadedAssets.filter((a) => a.kind !== 'audio').length > 0 && (
               <div className="space-y-2">
                 <h3 className="text-xs font-semibold text-neutral-300">
@@ -224,40 +257,51 @@ export function LeftSidebar({
                   {uploadedAssets
                     .filter((a) => a.kind !== 'audio')
                     .map((asset) => (
-                      <button
+                      <div
                         key={asset.id}
-                        type="button"
-                        onClick={() => onAddMediaToTimeline(asset)}
-                        className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors cursor-pointer"
+                        className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors"
                       >
-                        <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
-                          {asset.thumbnail && !brokenImages[asset.id] ? (
-                            <img
-                              src={asset.thumbnail}
-                              alt={asset.name}
-                              referrerPolicy="no-referrer"
-                              onError={() =>
-                                setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
-                              }
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1d222d] to-[#111318]">
-                              <Film className="w-5 h-5 text-neutral-500" />
-                            </div>
-                          )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                          <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
-                            {asset.duration.toFixed(1)}s
+                        <button
+                          type="button"
+                          onClick={() => onAddMediaToTimeline(asset)}
+                          className="w-full text-start cursor-pointer"
+                        >
+                          <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
+                            {asset.thumbnail && !brokenImages[asset.id] ? (
+                              <img
+                                src={asset.thumbnail}
+                                alt={asset.name}
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
+                                }
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1d222d] to-[#111318]">
+                                <Film className="w-5 h-5 text-neutral-500" />
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                            <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
+                              {asset.duration.toFixed(1)}s
+                            </span>
+                          </div>
+                        </button>
+                        <div className="px-2 py-1.5 flex items-center justify-between gap-1">
+                          <span className="text-[11px] font-medium text-neutral-200 truncate">
+                            {asset.name}
                           </span>
-                          <span className="absolute top-1.5 end-1.5 w-5 h-5 rounded-full bg-[#d92b3a] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                            <Plus className="w-3.5 h-3.5" />
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onAddMediaAsPip(asset)}
+                            title={t(lang, 'addPipOverlay')}
+                            className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[9px] font-bold text-sky-300 shrink-0 cursor-pointer"
+                          >
+                            +PiP
+                          </button>
                         </div>
-                        <div className="px-2 py-1.5 text-[11px] font-medium text-neutral-200 truncate">
-                          {asset.name}
-                        </div>
-                      </button>
+                      </div>
                     ))}
                 </div>
               </div>
@@ -271,40 +315,51 @@ export function LeftSidebar({
                 {STARTER_VISUAL_ASSETS.map((asset) => {
                   const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
                   return (
-                    <button
+                    <div
                       key={asset.id}
-                      type="button"
-                      onClick={() => onAddMediaToTimeline(asset)}
-                      className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors cursor-pointer"
+                      className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors"
                     >
-                      <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
-                        {!brokenImages[asset.id] ? (
-                          <img
-                            src={asset.thumbnail}
-                            alt={displayName}
-                            referrerPolicy="no-referrer"
-                            onError={() =>
-                              setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
-                            }
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                          />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#202633] to-[#12141a]">
-                            <Film className="w-5 h-5 text-neutral-500" />
-                          </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                        <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
-                          {asset.duration.toFixed(1)}s
+                      <button
+                        type="button"
+                        onClick={() => onAddMediaToTimeline(asset)}
+                        className="w-full text-start cursor-pointer"
+                      >
+                        <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
+                          {!brokenImages[asset.id] ? (
+                            <img
+                              src={asset.thumbnail}
+                              alt={displayName}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
+                              }
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                            />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#202633] to-[#12141a]">
+                              <Film className="w-5 h-5 text-neutral-500" />
+                            </div>
+                          )}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
+                          <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
+                            {asset.duration.toFixed(1)}s
+                          </span>
+                        </div>
+                      </button>
+                      <div className="px-2 py-1.5 flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-neutral-200 truncate">
+                          {displayName}
                         </span>
-                        <span className="absolute top-1.5 end-1.5 w-5 h-5 rounded-full bg-[#d92b3a] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                          <Plus className="w-3.5 h-3.5" />
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onAddMediaAsPip(asset)}
+                          title={t(lang, 'addPipOverlay')}
+                          className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[9px] font-bold text-sky-300 shrink-0 cursor-pointer"
+                        >
+                          +PiP
+                        </button>
                       </div>
-                      <div className="px-2 py-1.5 text-[11px] font-medium text-neutral-200 truncate">
-                        {displayName}
-                      </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -490,25 +545,35 @@ export function LeftSidebar({
                 onClick={() => onAddTextPreset(tpl.id)}
                 className="w-full p-3 rounded-lg bg-[#181b23] border border-white/[0.07] hover:border-[#f24957] text-start transition-colors cursor-pointer group"
               >
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-medium text-neutral-400">
-                    {t(lang, tpl.labelKey)}
-                  </span>
-                  <Plus className="w-3.5 h-3.5 text-neutral-500 group-hover:text-[#f24957]" />
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <TextAnimPreviewBadge anim={tpl.style.animation} />
+                    <span className="text-[11px] font-medium text-neutral-400 truncate">
+                      {t(lang, tpl.labelKey)}
+                    </span>
+                  </div>
+                  <Plus className="w-3.5 h-3.5 text-neutral-500 group-hover:text-[#f24957] shrink-0" />
                 </div>
                 <div
-                  className="py-2 px-2.5 rounded text-center truncate"
+                  dir="ltr"
+                  className="py-2 px-2.5 rounded text-center overflow-hidden"
                   style={{
-                    fontFamily: tpl.style.fontFamily,
-                    fontWeight: tpl.style.fontWeight,
-                    color: tpl.style.color,
                     backgroundColor:
                       tpl.style.backgroundOpacity > 0
                         ? tpl.style.backgroundColor
                         : '#0d0f14',
                   }}
                 >
-                  {lang === 'ar' ? tpl.previewAr : tpl.previewEn}
+                  <span
+                    className={`inline-block text-sm font-extrabold tracking-wide txt-anim-${tpl.style.animation}`}
+                    style={{
+                      fontFamily: tpl.style.fontFamily,
+                      fontWeight: tpl.style.fontWeight,
+                      color: tpl.style.color,
+                    }}
+                  >
+                    RED FOX
+                  </span>
                 </div>
               </button>
             ))}
@@ -609,16 +674,14 @@ export function LeftSidebar({
                     key={tr.id}
                     type="button"
                     onClick={() => onApplyTransition(tr.id)}
-                    className={`p-2.5 rounded-lg border text-start transition-colors cursor-pointer ${
+                    className={`p-1.5 rounded-lg border text-start transition-colors cursor-pointer space-y-1.5 ${
                       active
                         ? 'bg-[#f24957]/12 border-[#f24957] text-[#f24957]'
                         : 'bg-[#181b23] border-white/[0.08] text-neutral-200 hover:border-white/25'
                     }`}
                   >
-                    <div className="w-6 h-6 rounded bg-white/[0.06] flex items-center justify-center mb-1.5">
-                      <ArrowRightLeft className="w-3.5 h-3.5" />
-                    </div>
-                    <div className="text-[11px] font-medium truncate">
+                    <TransitionPreviewThumb type={tr.id} active={active} />
+                    <div className="text-[11px] font-medium truncate text-center px-0.5">
                       {t(lang, tr.labelKey)}
                     </div>
                   </button>
@@ -630,15 +693,22 @@ export function LeftSidebar({
 
         {activeTab === 'stickers' && (
           <div className="space-y-3">
-            <h3 className="text-xs font-semibold text-neutral-300">
-              {t(lang, 'stickersTitle')}
-            </h3>
-            <div className="grid grid-cols-4 gap-1">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold text-neutral-300">
+                {t(lang, 'stickersTitle')}
+              </h3>
+              <span className="text-[10px] font-mono-tabular text-neutral-400">
+                {filteredStickers.length}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1">
               {(
                 [
                   ['all', t(lang, 'stickerCatAll')],
                   ['social', t(lang, 'stickerCatSocial')],
-                  ['badge', t(lang, 'stickerCatBadge')],
+                  ['editing', t(lang, 'stickerCatEditing')],
+                  ['arrows', t(lang, 'stickerCatArrows')],
+                  ['reactions', t(lang, 'stickerCatReactions')],
                   ['fx', t(lang, 'stickerCatFx')],
                 ] as const
               ).map(([id, label]) => (
@@ -646,7 +716,7 @@ export function LeftSidebar({
                   key={id}
                   type="button"
                   onClick={() => setStickerCat(id)}
-                  className={`py-1.5 rounded-md text-[11px] font-medium cursor-pointer border ${
+                  className={`py-1.5 px-1 rounded-md text-[10px] font-medium cursor-pointer border truncate ${
                     stickerCat === id
                       ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
                       : 'bg-[#181b23] border-white/[0.07] text-neutral-400'
@@ -656,26 +726,19 @@ export function LeftSidebar({
                 </button>
               ))}
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               {filteredStickers.map((st) => (
                 <button
                   key={st.type}
                   type="button"
                   onClick={() => onAddSticker(st.type)}
-                  className="p-2.5 rounded-lg bg-[#181b23] border border-white/[0.07] hover:border-[#f24957] text-start transition-colors cursor-pointer flex flex-col gap-1.5"
+                  className="p-2 rounded-lg bg-[#181b23] border border-white/[0.07] hover:border-[#f24957] transition-colors cursor-pointer flex flex-col items-center justify-center gap-1.5 group"
                 >
-                  <div className="flex items-center justify-between">
-                    <span
-                      className="w-3 h-3 rounded-sm"
-                      style={{ backgroundColor: st.accentColor }}
-                    />
-                    <Plus className="w-3.5 h-3.5 text-neutral-500" />
+                  <div className="w-9 h-9 rounded-lg bg-white/[0.05] border border-white/[0.07] flex items-center justify-center group-hover:scale-110 transition-transform">
+                    <StickerIcon type={st.type} color={st.accentColor} className="w-5 h-5" />
                   </div>
-                  <div className="text-xs font-semibold text-neutral-100 truncate">
+                  <div className="text-[10px] font-semibold text-neutral-200 truncate max-w-full">
                     {lang === 'ar' ? st.nameAr : st.nameEn}
-                  </div>
-                  <div className="text-[10px] text-neutral-400 truncate">
-                    {lang === 'ar' ? st.defaultLabelAr : st.defaultLabelEn}
                   </div>
                 </button>
               ))}
