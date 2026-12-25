@@ -137,6 +137,7 @@ export default function App() {
     getBackgroundDownloadState()
   );
   const mobileCloseSheetRef = useRef<(() => boolean) | null>(null);
+  const homeCloseGalleryRef = useRef<(() => boolean) | null>(null);
 
   const [isSmallViewport, setIsSmallViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false
@@ -1190,18 +1191,10 @@ export default function App() {
     [lang, stopPlayback]
   );
 
-  const handleCreateProjectWithFiles = useCallback(
-    async (files: FileList | null, aspectRatio: AspectRatio) => {
-      if (!files || files.length === 0) return;
+  const handleCreateProjectWithAssets = useCallback(
+    (createdAssets: MediaAsset[], aspectRatio: AspectRatio) => {
+      if (!createdAssets || createdAssets.length === 0) return;
       stopPlayback();
-      const createdAssets: MediaAsset[] = [];
-      for (const file of Array.from(files)) {
-        const asset = await createMediaAssetFromFile(file);
-        if (asset) createdAssets.push(asset);
-      }
-      if (createdAssets.length === 0) return;
-
-      setUploadedAssets((prev) => [...createdAssets, ...prev]);
 
       let videoCursor = 0;
       let audioCursor = 0;
@@ -1246,6 +1239,23 @@ export default function App() {
       setAppView('editor');
     },
     [lang, stopPlayback]
+  );
+
+  const handleCreateProjectWithFiles = useCallback(
+    async (files: FileList | File[] | null, aspectRatio: AspectRatio) => {
+      if (!files || files.length === 0) return;
+      stopPlayback();
+      const createdAssets: MediaAsset[] = [];
+      for (const file of Array.from(files)) {
+        const asset = await createMediaAssetFromFile(file);
+        if (asset) createdAssets.push(asset);
+      }
+      if (createdAssets.length === 0) return;
+
+      setUploadedAssets((prev) => [...createdAssets, ...prev]);
+      handleCreateProjectWithAssets(createdAssets, aspectRatio);
+    },
+    [handleCreateProjectWithAssets, stopPlayback]
   );
 
   // Global keyboard shortcuts
@@ -1372,6 +1382,9 @@ export default function App() {
       if (mobileCloseSheetRef.current && mobileCloseSheetRef.current()) {
         return;
       }
+      if (homeCloseGalleryRef.current && homeCloseGalleryRef.current()) {
+        return;
+      }
       if (appView === 'editor') {
         stopPlayback();
         setAppView('home');
@@ -1459,7 +1472,9 @@ export default function App() {
         <HomeScreen
           lang={lang}
           projects={savedProjects}
+          uploadedAssets={uploadedAssets}
           showDesktopSwitch={!isSmallViewport}
+          closeGalleryRef={homeCloseGalleryRef}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
           onSwitchToDesktop={() => {
             setLayoutMode('desktop');
@@ -1467,9 +1482,9 @@ export default function App() {
           }}
           onCreateNewProject={(ar) => handleCreateBlank(ar)}
           onCreateProjectWithFiles={(files, ar) => void handleCreateProjectWithFiles(files, ar)}
+          onCreateProjectWithAssets={(assets, ar) => handleCreateProjectWithAssets(assets, ar)}
           onOpenProject={(p) => void handleOpenSavedProject(p)}
           onDeleteProject={handleDeleteSavedProject}
-          onRequestStoragePermission={requestPhoneMediaPermissions}
           onOpenWhatsNew={() => setShowWhatsNew(true)}
         />
       ) : useMobileUI ? (

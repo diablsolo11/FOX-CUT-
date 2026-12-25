@@ -45,9 +45,29 @@ interface AndroidKeepAwakeBridge {
 
 interface AndroidMediaSaverBridge {
   beginSave?: (fileName: string, mimeType: string) => string;
+  beginSaveWithDuration?: (fileName: string, mimeType: string, durationMs: number) => string;
   writeChunk?: (sessionId: string, base64Chunk: string) => boolean;
   finishSave?: (sessionId: string) => string;
   abortSave?: (sessionId: string) => void;
+}
+
+interface AndroidGalleryBridge {
+  hasPermission?: () => boolean;
+  requestPermission?: () => void;
+  listMedia?: (mediaType: 'video' | 'image', limit: number) => string;
+  beginRead?: (uriStr: string) => string;
+  readChunk?: (sessionId: string) => string;
+  endRead?: (sessionId: string) => void;
+}
+
+export interface NativeGalleryItem {
+  id: string;
+  uri: string;
+  name: string;
+  mimeType: string;
+  durationSec: number;
+  size: number;
+  thumbnail: string;
 }
 
 interface WakeLockSentinelLike {
@@ -69,6 +89,10 @@ function getAndroidKeepAwake(): AndroidKeepAwakeBridge | undefined {
 
 function getAndroidMediaSaver(): AndroidMediaSaverBridge | undefined {
   return (window as unknown as { AndroidMediaSaver?: AndroidMediaSaverBridge }).AndroidMediaSaver;
+}
+
+function getAndroidGallery(): AndroidGalleryBridge | undefined {
+  return (window as unknown as { AndroidGallery?: AndroidGalleryBridge }).AndroidGallery;
 }
 
 export function isNativeAndroidApp(): boolean {
@@ -303,20 +327,24 @@ export async function saveVideoToPhone(
   blob: Blob,
   fileName: string,
   ext: 'webm' | 'mp4',
-  onSaveProgress?: (pct: number) => void
+  onSaveProgress?: (pct: number) => void,
+  durationMs = 0
 ): Promise<SaveVideoResult> {
   const cleanName = (fileName.trim() || 'redfox-video').replace(/[<>:"/\\|?*]+/g, '_');
   const fullFileName = `${cleanName}.${ext}`;
   const mimeType = ext === 'mp4' ? 'video/mp4' : 'video/webm';
+  const safeDurationMs = Math.max(0, Math.round(durationMs));
   const CHUNK_SIZE = 768 * 1024; // 768 KB chunks (divisible by 3 for clean Base64)
 
-  // 1. Native Android MediaStore Gallery Saver (saves straight to Gallery -> Movies/FoxCut with zero lag!)
+  // 1. Native Android MediaStore Gallery Saver (lossless MediaMuxer remux + exact DURATION -> Movies/FoxCut!)
   const mediaSaver = getAndroidMediaSaver();
-  if (mediaSaver?.beginSave && mediaSaver?.writeChunk && mediaSaver?.finishSave) {
+  if ((mediaSaver?.beginSaveWithDuration || mediaSaver?.beginSave) && mediaSaver?.writeChunk && mediaSaver?.finishSave) {
     let sessionId = '';
     try {
       await requestPhoneMediaPermissions();
-      sessionId = mediaSaver.beginSave(fullFileName, mimeType);
+      sessionId = mediaSaver.beginSaveWithDuration
+        ? mediaSaver.beginSaveWithDuration(fullFileName, mimeType, safeDurationMs)
+        : mediaSaver.beginSave!(fullFileName, mimeType);
       if (sessionId) {
         const total = Math.max(1, blob.size);
         let offset = 0;
@@ -328,9 +356,11 @@ export async function saveVideoToPhone(
             throw new Error('ANDROID_CHUNK_WRITE_FAILED');
           }
           offset += slice.size;
-          onSaveProgress?.(Math.min(99, Math.round((offset / total) * 100)));
+          onSaveProgress?.(Math.min(92, Math.round((offset / total) * 92)));
           await yieldToMainThread();
         }
+        onSaveProgress?.(95);
+        await yieldToMainThread();
         const savedPath = mediaSaver.finishSave(sessionId);
         onSaveProgress?.(100);
         if (savedPath) {
@@ -459,4 +489,79 @@ export async function saveVideoToPhone(
   onSaveProgress?.(100);
 
   return { method: 'browser-download' };
+}
+
+export function hasNativeGalleryBridge(): boolean {
+  const g = getAndroidGallery();
+  return Boolean(g?.listMedia && g?.beginRead && g?.readChunk);
+}
+
+export function hasNativeGalleryPermission(): boolean {
+  try {
+    return Boolean(getAndroidGallery()?.hasPermission?.());
+  } catch {
+    return false;
+  }
+}
+
+export function requestNativeGalleryPermission(): void {
+  try {
+    getAndroidGallery()?.requestPermission?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function listNativeGalleryMedia(
+  mediaType: 'video' | 'image',
+  limit = 48
+): NativeGalleryItem[] {
+  try {
+    const raw = getAndroidGallery()?.listMedia?.(mediaType, limit);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as NativeGalleryItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function base64ToUint8Array(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export async function loadNativeGalleryFile(item: NativeGalleryItem): Promise<File | null> {
+  const gallery = getAndroidGallery();
+  if (!gallery?.beginRead || !gallery?.readChunk) return null;
+  let sessionId = '';
+  try {
+    sessionId = gallery.beginRead(item.uri);
+    if (!sessionId) return null;
+    const parts: BlobPart[] = [];
+    while (true) {
+      const b64 = gallery.readChunk(sessionId);
+      if (!b64) break;
+      parts.push(base64ToUint8Array(b64) as unknown as BlobPart);
+      await yieldToMainThread();
+    }
+    gallery.endRead?.(sessionId);
+    sessionId = '';
+    if (parts.length === 0) return null;
+    return new File(parts, item.name, { type: item.mimeType || 'application/octet-stream' });
+  } catch {
+    if (sessionId) {
+      try {
+        gallery.endRead?.(sessionId);
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
 }

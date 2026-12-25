@@ -1,92 +1,69 @@
-import React, { useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Clock,
   Film,
-  FolderPlus,
-  Image as ImageIcon,
   Monitor,
   Play,
-  Plus,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { ASPECT_RATIO_OPTIONS } from '../data/presets';
 import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
-import { AspectRatio, EditorProject, Language } from '../types/editor';
+import { AspectRatio, EditorProject, Language, MediaAsset } from '../types/editor';
+import { GalleryPickerModal } from './GalleryPickerModal';
 import { RedFoxLogo } from './RedFoxLogo';
 
 interface HomeScreenProps {
   lang: Language;
   projects: EditorProject[];
+  uploadedAssets: MediaAsset[];
   showDesktopSwitch: boolean;
+  closeGalleryRef?: { current: (() => boolean) | null };
   onToggleLang: () => void;
   onSwitchToDesktop: () => void;
   onCreateNewProject: (aspectRatio: AspectRatio) => void;
-  onCreateProjectWithFiles: (files: FileList | null, aspectRatio: AspectRatio) => void;
+  onCreateProjectWithFiles: (files: FileList | File[] | null, aspectRatio: AspectRatio) => void;
+  onCreateProjectWithAssets: (assets: MediaAsset[], aspectRatio: AspectRatio) => void;
   onOpenProject: (project: EditorProject) => void;
   onDeleteProject: (id: string) => void;
-  onRequestStoragePermission: () => Promise<boolean>;
   onOpenWhatsNew: () => void;
 }
 
 export function HomeScreen({
   lang,
   projects,
+  uploadedAssets,
   showDesktopSwitch,
+  closeGalleryRef,
   onToggleLang,
   onSwitchToDesktop,
   onCreateNewProject,
   onCreateProjectWithFiles,
+  onCreateProjectWithAssets,
   onOpenProject,
   onDeleteProject,
-  onRequestStoragePermission,
   onOpenWhatsNew,
 }: HomeScreenProps) {
   const [selectedRatio, setSelectedRatio] = useState<AspectRatio>('9:16');
-  const videoInputRef = useRef<HTMLInputElement | null>(null);
-  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const [showGalleryPicker, setShowGalleryPicker] = useState(false);
 
-  const handlePickVideos = async () => {
-    await onRequestStoragePermission();
-    videoInputRef.current?.click();
-  };
-
-  const handlePickPhotos = async () => {
-    await onRequestStoragePermission();
-    photoInputRef.current?.click();
-  };
+  useEffect(() => {
+    if (!closeGalleryRef) return;
+    closeGalleryRef.current = () => {
+      if (showGalleryPicker) {
+        setShowGalleryPicker(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      closeGalleryRef.current = null;
+    };
+  }, [closeGalleryRef, showGalleryPicker]);
 
   return (
     <div className="h-[100dvh] w-full bg-[#0b0a0d] text-white flex flex-col overflow-hidden select-none">
-      {/* Separate Gallery Pickers: Videos only vs Photos only */}
-      <input
-        ref={videoInputRef}
-        type="file"
-        multiple
-        accept="video/*"
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            onCreateProjectWithFiles(e.target.files, selectedRatio);
-          }
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={photoInputRef}
-        type="file"
-        multiple
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            onCreateProjectWithFiles(e.target.files, selectedRatio);
-          }
-          e.target.value = '';
-        }}
-      />
-
       {/* Top App Bar (compact, safe-area aware) */}
       <header className="shrink-0 pt-safe bg-[#121015]/95 backdrop-blur-md border-b border-white/[0.08]">
         <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-3">
@@ -130,24 +107,19 @@ export function HomeScreen({
       {/* Main Scrollable Home Content */}
       <main className="flex-1 overflow-y-auto px-4 py-5 pb-safe">
         <div className="max-w-5xl mx-auto space-y-6">
-          {/* Primary CapCut-Style "New Project" Hero Card */}
+          {/* Clean Primary "New Project" Hero Card — No '+' icon, no separate Video/Photo buttons */}
           <section className="rounded-3xl bg-gradient-to-br from-[#d92b3a] via-[#b8202e] to-[#7f1420] p-5 sm:p-6 shadow-xl relative overflow-hidden">
             <div className="relative z-10 flex flex-col gap-5">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-tight">
-                    {t(lang, 'homeStartTitle')}
-                  </h1>
-                  <p className="text-xs sm:text-sm text-white/85 mt-1">
-                    {t(lang, 'homeStartDesc')}
-                  </p>
-                </div>
-                <div className="w-12 h-12 rounded-2xl bg-black/25 border border-white/20 flex items-center justify-center shrink-0">
-                  <Plus className="w-7 h-7 text-white stroke-[2.5]" />
-                </div>
+              <div>
+                <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+                  {t(lang, 'homeStartTitle')}
+                </h1>
+                <p className="text-xs sm:text-sm text-white/85 mt-1">
+                  {t(lang, 'homeStartDesc')}
+                </p>
               </div>
 
-              {/* Aspect ratio quick selector (all 7 formats) */}
+              {/* Aspect ratio quick selector */}
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" dir="ltr">
                 {ASPECT_RATIO_OPTIONS.map((r) => (
                   <button
@@ -168,35 +140,14 @@ export function HomeScreen({
                 ))}
               </div>
 
-              {/* Primary CTA buttons: Dedicated Videos vs Photos Gallery + Blank Project */}
-              <div className="space-y-2.5">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => void handlePickVideos()}
-                    className="min-h-[52px] px-3 rounded-2xl bg-white text-[#121015] hover:bg-neutral-100 active:scale-[0.98] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
-                  >
-                    <Film className="w-4 h-4 text-[#d92b3a] shrink-0" />
-                    <span className="truncate">{t(lang, 'homeImportVideos')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handlePickPhotos()}
-                    className="min-h-[52px] px-3 rounded-2xl bg-white/95 text-[#121015] hover:bg-white active:scale-[0.98] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
-                  >
-                    <ImageIcon className="w-4 h-4 text-[#d92b3a] shrink-0" />
-                    <span className="truncate">{t(lang, 'homeImportPhotos')}</span>
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onCreateNewProject(selectedRatio)}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-black/30 hover:bg-black/40 border border-white/25 active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer"
-                >
-                  <FolderPlus className="w-4 h-4" />
-                  <span>{t(lang, 'homeBlankProject')}</span>
-                </button>
-              </div>
+              {/* Single direct CTA: Opens the 2-tab Phone Gallery (Videos | Photos) immediately */}
+              <button
+                type="button"
+                onClick={() => setShowGalleryPicker(true)}
+                className="w-full min-h-[54px] px-5 rounded-2xl bg-white text-[#121015] hover:bg-neutral-100 active:scale-[0.98] text-sm sm:text-base font-extrabold flex items-center justify-center transition-transform cursor-pointer shadow-lg"
+              >
+                <span>{lang === 'ar' ? 'بدء مشروع جديد' : 'Start New Project'}</span>
+              </button>
             </div>
           </section>
 
@@ -292,6 +243,17 @@ export function HomeScreen({
           </footer>
         </div>
       </main>
+
+      {/* Two-Tab Phone Gallery Modal opened directly when tapping "Start New Project" */}
+      <GalleryPickerModal
+        open={showGalleryPicker}
+        lang={lang}
+        uploadedAssets={uploadedAssets}
+        onClose={() => setShowGalleryPicker(false)}
+        onSelectFiles={(files) => onCreateProjectWithFiles(files, selectedRatio)}
+        onSelectAssets={(assets) => onCreateProjectWithAssets(assets, selectedRatio)}
+        onStartBlank={() => onCreateNewProject(selectedRatio)}
+      />
     </div>
   );
 }

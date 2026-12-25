@@ -5,7 +5,6 @@ import {
   Film,
   FolderOpen,
   Image as ImageIcon,
-  Layers,
   Mic,
   Music,
   Palette,
@@ -19,7 +18,6 @@ import {
 import {
   BUILTIN_AUDIO_ASSETS,
   FILTER_PRESETS,
-  STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
   TEXT_PRESET_TEMPLATES,
   TRANSITION_PRESETS,
@@ -80,8 +78,8 @@ export function LeftSidebar({
 }: LeftSidebarProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const pipFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const [mediaGalleryTab, setMediaGalleryTab] = useState<'video' | 'image'>('video');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
@@ -89,6 +87,7 @@ export function LeftSidebar({
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
+  void onAddMediaAsPip;
 
   const navItems: { id: SidebarTab; label: string; icon: React.ReactNode }[] = [
     { id: 'media', label: t(lang, 'tabMedia'), icon: <FolderOpen className="w-4 h-4" /> },
@@ -208,6 +207,34 @@ export function LeftSidebar({
               }}
             />
 
+            {/* Two Clean Gallery Tabs: Videos | Photos (No PiP overlay, No stock clips) */}
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.06]">
+              <button
+                type="button"
+                onClick={() => setMediaGalleryTab('video')}
+                className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  mediaGalleryTab === 'video'
+                    ? 'bg-[#d92b3a] text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5" />
+                <span>{lang === 'ar' ? 'الفيديوهات' : 'Videos'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMediaGalleryTab('image')}
+                className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  mediaGalleryTab === 'image'
+                    ? 'bg-[#d92b3a] text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                <span>{lang === 'ar' ? 'الصور' : 'Photos'}</span>
+              </button>
+            </div>
+
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -221,140 +248,57 @@ export function LeftSidebar({
                   : 'border-white/15 bg-[#181b23]'
               }`}
             >
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await requestPhoneMediaPermissions();
+              <button
+                type="button"
+                onClick={async () => {
+                  await requestPhoneMediaPermissions();
+                  if (mediaGalleryTab === 'video') {
                     videoInputRef.current?.click();
-                  }}
-                  className="py-2.5 px-2 rounded-lg bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
-                >
-                  <Film className="w-4 h-4" />
-                  <span>{t(lang, 'galleryVideosOnly')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await requestPhoneMediaPermissions();
+                  } else {
                     photoInputRef.current?.click();
-                  }}
-                  className="py-2.5 px-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
-                >
-                  <ImageIcon className="w-4 h-4 text-[#f24957]" />
-                  <span>{t(lang, 'galleryPhotosOnly')}</span>
-                </button>
-              </div>
+                  }
+                }}
+                className="w-full py-2.5 px-3 rounded-lg bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+              >
+                {mediaGalleryTab === 'video' ? (
+                  <Film className="w-4 h-4" />
+                ) : (
+                  <ImageIcon className="w-4 h-4" />
+                )}
+                <span>
+                  {mediaGalleryTab === 'video'
+                    ? t(lang, 'homeImportVideos')
+                    : t(lang, 'homeImportPhotos')}
+                </span>
+              </button>
               <p className="text-[10px] text-neutral-400 text-center leading-relaxed">
                 {t(lang, 'importHint')}
               </p>
             </div>
 
-            <input
-              ref={pipFileInputRef}
-              type="file"
-              multiple
-              accept="video/*,image/*"
-              className="hidden"
-              onChange={(e) => {
-                onImportFiles(e.target.files, true, 'pip');
-                e.target.value = '';
-              }}
-            />
-
-            <button
-              type="button"
-              onClick={async () => {
-                await requestPhoneMediaPermissions();
-                pipFileInputRef.current?.click();
-              }}
-              className="w-full py-2 px-3 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-xs font-semibold text-sky-300 flex items-center justify-center gap-2 transition-colors cursor-pointer"
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>{t(lang, 'addPipOverlay')}</span>
-            </button>
-
-            {uploadedAssets.filter((a) => a.kind !== 'audio').length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-xs font-semibold text-neutral-300">
-                  {t(lang, 'uploadedTitle')}
-                </h3>
-                <div className="grid grid-cols-2 gap-2">
-                  {uploadedAssets
-                    .filter((a) => a.kind !== 'audio')
-                    .map((asset) => (
-                      <div
-                        key={asset.id}
-                        className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onAddMediaToTimeline(asset)}
-                          className="w-full text-start cursor-pointer"
-                        >
-                          <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
-                            {asset.thumbnail && !brokenImages[asset.id] ? (
-                              <img
-                                src={asset.thumbnail}
-                                alt={asset.name}
-                                referrerPolicy="no-referrer"
-                                onError={() =>
-                                  setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
-                                }
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1d222d] to-[#111318]">
-                                <Film className="w-5 h-5 text-neutral-500" />
-                              </div>
-                            )}
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                            <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
-                              {asset.duration.toFixed(1)}s
-                            </span>
-                          </div>
-                        </button>
-                        <div className="px-2 py-1.5 flex items-center justify-between gap-1">
-                          <span className="text-[11px] font-medium text-neutral-200 truncate">
-                            {asset.name}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onAddMediaAsPip(asset)}
-                            title={t(lang, 'addPipOverlay')}
-                            className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[9px] font-bold text-sky-300 shrink-0 cursor-pointer"
-                          >
-                            +PiP
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                </div>
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <h3 className="text-xs font-semibold text-neutral-300">
-                {t(lang, 'libraryTitle')}
-              </h3>
-              <div className="grid grid-cols-2 gap-2">
-                {STARTER_VISUAL_ASSETS.map((asset) => {
-                  const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
-                  return (
-                    <div
-                      key={asset.id}
-                      className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors"
-                    >
+            {(() => {
+              const filteredMedia = uploadedAssets.filter((a) =>
+                mediaGalleryTab === 'video' ? a.kind === 'video' : a.kind === 'image'
+              );
+              if (filteredMedia.length === 0) return null;
+              return (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold text-neutral-300">
+                    {t(lang, 'uploadedTitle')}
+                  </h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    {filteredMedia.map((asset) => (
                       <button
+                        key={asset.id}
                         type="button"
                         onClick={() => onAddMediaToTimeline(asset)}
-                        className="w-full text-start cursor-pointer"
+                        className="group relative rounded-md overflow-hidden border border-white/[0.08] hover:border-[#f24957] bg-[#181b23] text-start transition-colors cursor-pointer"
                       >
                         <div className="aspect-video w-full bg-[#0f1116] relative overflow-hidden">
-                          {!brokenImages[asset.id] ? (
+                          {asset.thumbnail && !brokenImages[asset.id] ? (
                             <img
                               src={asset.thumbnail}
-                              alt={displayName}
+                              alt={asset.name}
                               referrerPolicy="no-referrer"
                               onError={() =>
                                 setBrokenImages((prev) => ({ ...prev, [asset.id]: true }))
@@ -362,34 +306,30 @@ export function LeftSidebar({
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                             />
                           ) : (
-                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#202633] to-[#12141a]">
-                              <Film className="w-5 h-5 text-neutral-500" />
+                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1d222d] to-[#111318]">
+                              {asset.kind === 'video' ? (
+                                <Film className="w-5 h-5 text-neutral-500" />
+                              ) : (
+                                <ImageIcon className="w-5 h-5 text-neutral-500" />
+                              )}
                             </div>
                           )}
                           <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
-                          <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
-                            {asset.duration.toFixed(1)}s
-                          </span>
+                          {asset.kind === 'video' && (
+                            <span className="absolute bottom-1 end-1.5 text-[10px] font-mono-tabular text-neutral-200">
+                              {asset.duration.toFixed(1)}s
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-2 py-1.5 text-[11px] font-medium text-neutral-200 truncate">
+                          {asset.name}
                         </div>
                       </button>
-                      <div className="px-2 py-1.5 flex items-center justify-between gap-1">
-                        <span className="text-[11px] font-medium text-neutral-200 truncate">
-                          {displayName}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onAddMediaAsPip(asset)}
-                          title={t(lang, 'addPipOverlay')}
-                          className="px-1.5 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/35 text-[9px] font-bold text-sky-300 shrink-0 cursor-pointer"
-                        >
-                          +PiP
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </>
         )}
 
@@ -646,15 +586,20 @@ export function LeftSidebar({
                   >
                     <div
                       className="h-14 w-full relative overflow-hidden"
-                      style={{ background: f.previewGradient }}
+                      style={{
+                        background: f.previewGradient,
+                        filter: selectedVisual?.thumbnail ? undefined : f.cssFilter,
+                      }}
                     >
-                      <img
-                        src={STARTER_VISUAL_ASSETS[0].thumbnail}
-                        alt={lang === 'ar' ? f.nameAr : f.nameEn}
-                        referrerPolicy="no-referrer"
-                        style={{ filter: f.cssFilter }}
-                        className="w-full h-full object-cover opacity-85"
-                      />
+                      {selectedVisual?.thumbnail && (
+                        <img
+                          src={selectedVisual.thumbnail}
+                          alt={lang === 'ar' ? f.nameAr : f.nameEn}
+                          referrerPolicy="no-referrer"
+                          style={{ filter: f.cssFilter }}
+                          className="w-full h-full object-cover opacity-90"
+                        />
+                      )}
                     </div>
                     <div className="px-2 py-1.5 bg-[#181b23] text-[11px] font-medium text-neutral-200 truncate">
                       {lang === 'ar' ? f.nameAr : f.nameEn}

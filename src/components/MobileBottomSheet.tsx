@@ -9,7 +9,6 @@ import {
   FlipHorizontal,
   FlipVertical,
   Image as ImageIcon,
-  Layers,
   Mic,
   Play,
   Plus,
@@ -27,7 +26,6 @@ import {
   DEFAULT_ADJUSTMENTS,
   DEFAULT_AUDIO_FX,
   FILTER_PRESETS,
-  STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
   TEXT_FONT_OPTIONS,
   TEXT_PRESET_TEMPLATES,
@@ -163,11 +161,15 @@ export function MobileBottomSheet({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
+  const [mediaGalleryTab, setMediaGalleryTab] = useState<'video' | 'image'>('video');
   const [inspectorTab, setInspectorTab] = useState<'basic' | 'color' | 'motion'>('basic');
   const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceChunksRef = useRef<BlobPart[]>([]);
+  void mediaPipMode;
+  void onChangeMediaPipMode;
+  void onAddMediaAsPip;
 
   if (!sheet) return null;
 
@@ -422,33 +424,6 @@ export function MobileBottomSheet({
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {sheet === 'media' && (
             <>
-              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.06]">
-                <button
-                  type="button"
-                  onClick={() => onChangeMediaPipMode(false)}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    !mediaPipMode
-                      ? 'bg-[#222733] text-white'
-                      : 'text-neutral-400'
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 text-[#f24957]" />
-                  <span>{t(lang, 'trackVideo')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onChangeMediaPipMode(true)}
-                  className={`min-h-[38px] rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    mediaPipMode
-                      ? 'bg-[#d92b3a]/25 text-[#ff8a94] border border-[#f24957]/40'
-                      : 'text-neutral-400'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5 text-rose-400" />
-                  <span>{t(lang, 'addPipShort')}</span>
-                </button>
-              </div>
-
               <input
                 ref={videoInputRef}
                 type="file"
@@ -456,7 +431,7 @@ export function MobileBottomSheet({
                 accept="video/*"
                 className="hidden"
                 onChange={(e) => {
-                  onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
+                  onImportFiles(e.target.files, true, 'video');
                   e.target.value = '';
                   onClose();
                 }}
@@ -468,58 +443,93 @@ export function MobileBottomSheet({
                 accept="image/*"
                 className="hidden"
                 onChange={(e) => {
-                  onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
+                  onImportFiles(e.target.files, true, 'video');
                   e.target.value = '';
                   onClose();
                 }}
               />
-              <div className="grid grid-cols-2 gap-2.5">
+
+              {/* Two Clean Gallery Tabs: Videos | Photos (No PiP toggle, No stock clips) */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.06]">
                 <button
                   type="button"
-                  onClick={async () => {
-                    await requestPhoneMediaPermissions();
-                    videoInputRef.current?.click();
-                  }}
-                  className={`min-h-[54px] px-3 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform ${
-                    mediaPipMode
-                      ? 'bg-gradient-to-r from-[#d92b3a] to-[#ff5263]'
-                      : 'bg-[#d92b3a] hover:bg-[#ec3a49]'
+                  onClick={() => setMediaGalleryTab('video')}
+                  className={`min-h-[42px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    mediaGalleryTab === 'video'
+                      ? 'bg-[#d92b3a] text-white'
+                      : 'text-neutral-400 hover:text-white'
                   }`}
                 >
-                  <Film className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{t(lang, 'homeImportVideos')}</span>
+                  <Film className="w-4 h-4" />
+                  <span>{lang === 'ar' ? 'الفيديوهات' : 'Videos'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={async () => {
-                    await requestPhoneMediaPermissions();
-                    photoInputRef.current?.click();
-                  }}
-                  className="min-h-[54px] px-3 rounded-2xl bg-[#1f2431] hover:bg-[#272d3d] border border-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform"
+                  onClick={() => setMediaGalleryTab('image')}
+                  className={`min-h-[42px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    mediaGalleryTab === 'image'
+                      ? 'bg-[#d92b3a] text-white'
+                      : 'text-neutral-400 hover:text-white'
+                  }`}
                 >
-                  <ImageIcon className="w-4 h-4 text-[#f24957] shrink-0" />
-                  <span className="truncate">{t(lang, 'homeImportPhotos')}</span>
+                  <ImageIcon className="w-4 h-4" />
+                  <span>{lang === 'ar' ? 'الصور' : 'Photos'}</span>
                 </button>
               </div>
 
-              {uploadedAssets.filter((a) => a.kind !== 'audio').length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-neutral-300">
-                    {t(lang, 'uploadedTitle')}
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-                    {uploadedAssets
-                      .filter((a) => a.kind !== 'audio')
-                      .map((asset) => (
+              <button
+                type="button"
+                onClick={async () => {
+                  await requestPhoneMediaPermissions();
+                  if (mediaGalleryTab === 'video') {
+                    videoInputRef.current?.click();
+                  } else {
+                    photoInputRef.current?.click();
+                  }
+                }}
+                className="w-full min-h-[52px] px-4 rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform"
+              >
+                {mediaGalleryTab === 'video' ? (
+                  <Film className="w-4 h-4 shrink-0" />
+                ) : (
+                  <ImageIcon className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {mediaGalleryTab === 'video'
+                    ? t(lang, 'homeImportVideos')
+                    : t(lang, 'homeImportPhotos')}
+                </span>
+              </button>
+
+              {(() => {
+                const filteredMedia = uploadedAssets.filter((a) =>
+                  mediaGalleryTab === 'video' ? a.kind === 'video' : a.kind === 'image'
+                );
+                if (filteredMedia.length === 0) {
+                  return (
+                    <div className="rounded-2xl bg-[#161922] border border-white/[0.06] p-6 text-center text-xs text-neutral-400">
+                      {mediaGalleryTab === 'video'
+                        ? lang === 'ar'
+                          ? 'اضغط بالأعلى لاختيار فيديوهات من معرض هاتفك.'
+                          : 'Tap above to pick videos from your phone gallery.'
+                        : lang === 'ar'
+                          ? 'اضغط بالأعلى لاختيار صور من معرض هاتفك.'
+                          : 'Tap above to pick photos from your phone gallery.'}
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    <div className="text-xs font-semibold text-neutral-300">
+                      {t(lang, 'uploadedTitle')}
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                      {filteredMedia.map((asset) => (
                         <button
                           key={asset.id}
                           type="button"
                           onClick={() => {
-                            if (mediaPipMode) {
-                              onAddMediaAsPip(asset);
-                            } else {
-                              onAddMediaToTimeline(asset);
-                            }
+                            onAddMediaToTimeline(asset);
                             onClose();
                           }}
                           className="rounded-xl overflow-hidden border border-white/10 bg-[#1a1e28] text-start active:scale-95 transition-transform cursor-pointer"
@@ -534,72 +544,28 @@ export function MobileBottomSheet({
                               />
                             ) : (
                               <div className="w-full h-full flex items-center justify-center">
-                                <Film className="w-5 h-5 text-neutral-500" />
+                                {asset.kind === 'video' ? (
+                                  <Film className="w-5 h-5 text-neutral-500" />
+                                ) : (
+                                  <ImageIcon className="w-5 h-5 text-neutral-500" />
+                                )}
                               </div>
                             )}
-                            {mediaPipMode && (
-                              <span className="absolute top-1 start-1 text-[9px] font-bold bg-[#d92b3a] text-white px-1.5 py-0.5 rounded">
-                                PiP
+                            {asset.kind === 'video' && (
+                              <span className="absolute bottom-1 end-1 text-[10px] font-mono-tabular text-white bg-black/60 px-1 rounded">
+                                {asset.duration.toFixed(1)}s
                               </span>
                             )}
-                            <span className="absolute bottom-1 end-1 text-[10px] font-mono-tabular text-white bg-black/60 px-1 rounded">
-                              {asset.duration.toFixed(1)}s
-                            </span>
                           </div>
                           <div className="px-2 py-1.5 text-[11px] text-neutral-200 truncate">
                             {asset.name}
                           </div>
                         </button>
                       ))}
+                    </div>
                   </div>
-                </div>
-              )}
-
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-neutral-300">
-                  {t(lang, 'libraryTitle')}
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {STARTER_VISUAL_ASSETS.map((asset) => {
-                    const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
-                    return (
-                      <button
-                        key={asset.id}
-                        type="button"
-                        onClick={() => {
-                          if (mediaPipMode) {
-                            onAddMediaAsPip(asset);
-                          } else {
-                            onAddMediaToTimeline(asset);
-                          }
-                          onClose();
-                        }}
-                        className="rounded-xl overflow-hidden border border-white/10 bg-[#1a1e28] text-start active:scale-95 transition-transform cursor-pointer"
-                      >
-                        <div className="aspect-video bg-[#0d0e11] relative">
-                          <img
-                            src={asset.thumbnail}
-                            alt={displayName}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                          {mediaPipMode && (
-                            <span className="absolute top-1 start-1 text-[9px] font-bold bg-[#d92b3a] text-white px-1.5 py-0.5 rounded">
-                              PiP
-                            </span>
-                          )}
-                          <span className="absolute bottom-1 end-1 text-[10px] font-mono-tabular text-white bg-black/60 px-1.5 rounded">
-                            {asset.duration.toFixed(1)}s
-                          </span>
-                        </div>
-                        <div className="px-2.5 py-2 text-xs font-medium text-neutral-100 truncate">
-                          {displayName}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+                );
+              })()}
             </>
           )}
 
@@ -756,14 +722,22 @@ export function MobileBottomSheet({
                       active ? 'border-[#f24957] ring-2 ring-[#f24957]/60' : 'border-white/10'
                     }`}
                   >
-                    <div className="h-16 w-full bg-[#0d0e11]" style={{ background: f.previewGradient }}>
-                      <img
-                        src={STARTER_VISUAL_ASSETS[0].thumbnail}
-                        alt={lang === 'ar' ? f.nameAr : f.nameEn}
-                        referrerPolicy="no-referrer"
-                        style={{ filter: f.cssFilter }}
-                        className="w-full h-full object-cover opacity-85"
-                      />
+                    <div
+                      className="h-16 w-full bg-[#0d0e11]"
+                      style={{
+                        background: f.previewGradient,
+                        filter: selectedVisual?.thumbnail ? undefined : f.cssFilter,
+                      }}
+                    >
+                      {selectedVisual?.thumbnail && (
+                        <img
+                          src={selectedVisual.thumbnail}
+                          alt={lang === 'ar' ? f.nameAr : f.nameEn}
+                          referrerPolicy="no-referrer"
+                          style={{ filter: f.cssFilter }}
+                          className="w-full h-full object-cover opacity-90"
+                        />
+                      )}
                     </div>
                     <div className="px-2 py-2 bg-[#1a1e28] text-[11px] font-medium text-neutral-100 truncate text-center">
                       {lang === 'ar' ? f.nameAr : f.nameEn}

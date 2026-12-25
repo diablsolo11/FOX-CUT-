@@ -4,6 +4,7 @@ import { audioEngine } from '../engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
 import { isNativeAndroidApp, saveVideoToPhone, setScreenKeepAwake } from '../engine/nativeBridge';
+import { patchWebmDuration } from '../engine/webmDurationFix';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
 
@@ -102,11 +103,17 @@ export function ExportModal({
 
   const dims = getCanvasDimensions(project.aspectRatio, resolution);
 
-  const handleSaveExportedBlob = async (blob: Blob, ext: 'webm' | 'mp4') => {
+  const handleSaveExportedBlob = async (blob: Blob, ext: 'webm' | 'mp4', durationMs: number) => {
     setSaveProgress(2);
-    const res = await saveVideoToPhone(blob, fileName, ext, (pct) => {
-      setSaveProgress(pct);
-    });
+    const res = await saveVideoToPhone(
+      blob,
+      fileName,
+      ext,
+      (pct) => {
+        setSaveProgress(pct);
+      },
+      durationMs
+    );
     if (res.savedPath) {
       setSavedNotice(res.savedPath);
     }
@@ -214,8 +221,8 @@ export function ExportModal({
       });
 
       await audioEngine.startTimelineAudio(project.clips, project.tracks, 0, audioDest);
-      // 1000ms timeslice reduces GC pauses 4x vs 250ms while keeping memory steady
-      recorder.start(1000);
+      // Start WITHOUT a 1000ms timeslice so Chromium/WebView does NOT write a 00:01 fragmented mvhd duration!
+      recorder.start();
 
       const startWall = performance.now();
       const frameIntervalMs = 1000 / fps;
@@ -351,7 +358,7 @@ export function ExportModal({
       }
 
       // Guard against Android WebView onstop stall with a 3.5s safety race
-      const blob = await Promise.race([
+      const rawBlob = await Promise.race([
         recordingComplete,
         new Promise<Blob>((resolve) =>
           window.setTimeout(
@@ -366,18 +373,21 @@ export function ExportModal({
         ),
       ]);
 
-      if (!blob || blob.size === 0) {
+      if (!rawBlob || rawBlob.size === 0) {
         throw new Error('EMPTY_EXPORT_BLOB');
       }
+
+      const exportedDurationMs = Math.max(500, Math.round(totalDuration * 1000));
+      const blob = ext === 'webm' ? await patchWebmDuration(rawBlob, exportedDurationMs) : rawBlob;
 
       setProgress(100);
       setExportedBlob(blob);
       const url = URL.createObjectURL(blob);
       setDownloadUrl(url);
 
-      // Stage 2: Stream chunks cleanly into Phone Gallery (Movies/FoxCut) without freezing UI!
+      // Stage 2: Remux cleanly & stream into Phone Gallery (Movies/FoxCut) with exact duration & working timer!
       setStatus('saving');
-      await handleSaveExportedBlob(blob, ext);
+      await handleSaveExportedBlob(blob, ext, exportedDurationMs);
       setStatus('done');
     } catch (err) {
       audioEngine.stopTimelineAudio();
@@ -557,7 +567,13 @@ export function ExportModal({
               {exportedBlob && (
                 <button
                   type="button"
-                  onClick={() => void handleSaveExportedBlob(exportedBlob, downloadExt)}
+                  onClick={() =>
+                    void handleSaveExportedBlob(
+                      exportedBlob,
+                      downloadExt,
+                      Math.max(500, Math.round(totalDuration * 1000))
+                    )
+                  }
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold cursor-pointer"
                 >
                   <Share2 className="w-3.5 h-3.5" />
