@@ -10,6 +10,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { ASPECT_RATIO_OPTIONS } from '../data/presets';
 import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import { AspectRatio, EditorProject, Language } from '../types/editor';
@@ -28,13 +29,6 @@ interface HomeScreenProps {
   onDeleteProject: (id: string) => void;
   onRequestStoragePermission: () => Promise<boolean>;
 }
-
-const RATIOS: { id: AspectRatio; labelAr: string; labelEn: string }[] = [
-  { id: '9:16', labelAr: 'ريلز / تيك توك', labelEn: 'Reels / TikTok' },
-  { id: '16:9', labelAr: 'يوتيوب عريض', labelEn: 'YouTube Wide' },
-  { id: '1:1', labelAr: 'مربع', labelEn: 'Square' },
-  { id: '4:5', labelAr: 'إنستغرام', labelEn: 'Portrait' },
-];
 
 export function HomeScreen({
   lang,
@@ -77,7 +71,7 @@ export function HomeScreen({
       <header className="shrink-0 pt-safe bg-[#121015]/95 backdrop-blur-md border-b border-white/[0.08]">
         <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-4">
           <div className="inline-flex items-center gap-2.5 shrink-0">
-            <RedFoxLogo className="w-7 h-7" />
+            <RedFoxLogo className="w-8 h-8 rounded-full" />
             <span className="font-display text-xl font-extrabold tracking-tight text-white">
               Fox<span className="text-[#f24957]">Cut</span>
             </span>
@@ -125,20 +119,23 @@ export function HomeScreen({
                 </div>
               </div>
 
-              {/* Aspect ratio quick selector */}
-              <div className="grid grid-cols-4 gap-1.5" dir="ltr">
-                {RATIOS.map((r) => (
+              {/* Aspect ratio quick selector (all 7 formats) */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" dir="ltr">
+                {ASPECT_RATIO_OPTIONS.map((r) => (
                   <button
                     key={r.id}
                     type="button"
                     onClick={() => setSelectedRatio(r.id)}
-                    className={`min-h-[44px] rounded-xl text-xs font-mono-tabular font-bold transition-colors cursor-pointer border ${
+                    className={`min-h-[44px] min-w-[66px] px-2.5 rounded-xl text-xs font-mono-tabular font-bold transition-colors cursor-pointer border shrink-0 flex flex-col items-center justify-center leading-tight ${
                       selectedRatio === r.id
                         ? 'bg-white text-[#9b1824] border-white'
                         : 'bg-black/20 text-white/90 border-white/20 hover:bg-black/30'
                     }`}
                   >
-                    {r.id}
+                    <span>{r.id}</span>
+                    <span className="text-[9px] font-sans font-medium opacity-80 truncate max-w-[62px]">
+                      {lang === 'ar' ? r.labelAr.split('/')[0] : r.labelEn.split('/')[0]}
+                    </span>
                   </button>
                 ))}
               </div>

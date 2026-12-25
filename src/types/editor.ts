@@ -1,6 +1,10 @@
 export type Language = 'ar' | 'en';
 
-export type AspectRatio = '16:9' | '9:16' | '1:1' | '4:5';
+export type AspectRatio = '9:16' | '16:9' | '1:1' | '4:5' | '4:3' | '3:4' | '21:9';
+
+export type FitMode = 'cover' | 'contain';
+
+export type CanvasBgMode = 'black' | 'blur' | 'white' | 'redfox';
 
 export type TrackType = 'overlay' | 'video' | 'audio';
 
@@ -10,23 +14,67 @@ export type TransitionType =
   | 'none'
   | 'crossfade'
   | 'fade-black'
+  | 'fade-white'
   | 'slide-left'
+  | 'slide-right'
+  | 'slide-up'
+  | 'slide-down'
   | 'zoom-in'
-  | 'wipe-right';
+  | 'zoom-out'
+  | 'wipe-right'
+  | 'wipe-left'
+  | 'circle-open'
+  | 'spin'
+  | 'glitch';
 
 export type MotionPreset =
   | 'none'
   | 'zoom-in'
   | 'zoom-out'
   | 'pan-left'
-  | 'pan-right';
+  | 'pan-right'
+  | 'pan-up'
+  | 'pan-down'
+  | 'handheld';
 
-export type TextAnimation = 'none' | 'fade' | 'pop' | 'slide-up' | 'typewriter';
+export type TextFontFamily =
+  | 'Cairo'
+  | 'Tajawal'
+  | 'Changa'
+  | 'Amiri'
+  | 'IBM Plex Sans Arabic'
+  | 'Bebas Neue'
+  | 'Montserrat'
+  | 'JetBrains Mono';
+
+export type TextAnimation =
+  | 'none'
+  | 'fade'
+  | 'pop'
+  | 'slide-up'
+  | 'slide-down'
+  | 'typewriter'
+  | 'bounce'
+  | 'pulse'
+  | 'glitch';
 
 export type StickerType =
+  | 'redfox'
   | 'location'
   | 'rec'
+  | 'live'
   | 'subscribe'
+  | 'like'
+  | 'bell'
+  | 'verified'
+  | 'fire'
+  | 'crown'
+  | 'sparkle'
+  | 'lightning'
+  | 'trophy'
+  | 'music'
+  | 'hot'
+  | 'new-tag'
   | 'arrow'
   | 'heart'
   | 'star'
@@ -46,6 +94,9 @@ export interface ColorAdjustments {
   saturation: number; // -100 to 100
   warmth: number;     // -100 to 100
   blur: number;       // 0 to 20
+  vignette?: number;  // 0 to 100
+  hue?: number;       // -180 to 180
+  fade?: number;      // 0 to 60
 }
 
 export interface MediaAsset {
@@ -65,7 +116,7 @@ export interface MediaAsset {
 
 export interface TextProperties {
   content: string;
-  fontFamily: 'Cairo' | 'IBM Plex Sans Arabic' | 'JetBrains Mono';
+  fontFamily: TextFontFamily;
   fontSize: number; // relative to 1080 height
   fontWeight: 500 | 700 | 800;
   color: string;
@@ -75,6 +126,7 @@ export interface TextProperties {
   strokeWidth: number;
   align: 'left' | 'center' | 'right';
   animation: TextAnimation;
+  glow?: boolean;
 }
 
 export interface StickerProperties {
@@ -116,6 +168,8 @@ export interface TimelineClip {
   flipH: boolean;
   flipV: boolean;
   opacity: number;  // 0 to 1
+  fitMode?: FitMode;
+  canvasBg?: CanvasBgMode;
 
   // Visual grading & transitions (video / image)
   filterId: string;
@@ -149,6 +203,7 @@ export type SidebarTab =
   | 'media'
   | 'audio'
   | 'text'
+  | 'captions'
   | 'filters'
   | 'transitions'
   | 'stickers';

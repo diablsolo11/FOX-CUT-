@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Loader2, Share2, X } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Share2, Sun, X } from 'lucide-react';
 import { audioEngine } from '../engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
-import { saveVideoToPhone } from '../engine/nativeBridge';
+import { saveVideoToPhone, setScreenKeepAwake } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
 
@@ -25,7 +25,7 @@ export function ExportModal({
   onClose,
 }: ExportModalProps) {
   const [fileName, setFileName] = useState(project.name || 'redfox-video');
-  const [resolution, setResolution] = useState<'720p' | '1080p'>('720p');
+  const [resolution, setResolution] = useState<'720p' | '1080p' | '2k'>('1080p');
   const [fps, setFps] = useState<30 | 60>(project.fps);
   const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
@@ -60,6 +60,7 @@ export function ExportModal({
         recorderRef.current.stop();
       }
       audioEngine.stopTimelineAudio();
+      void setScreenKeepAwake(false);
     };
   }, [open, project.name, project.fps]);
 
@@ -80,6 +81,9 @@ export function ExportModal({
     setStatus('rendering');
     setProgress(0);
     setErrorMsg('');
+
+    // Keep phone screen awake during export (Android FLAG_KEEP_SCREEN_ON + Web Wake Lock)
+    await setScreenKeepAwake(true);
 
     try {
       const exportCanvas = document.createElement('canvas');
@@ -109,10 +113,11 @@ export function ExportModal({
       const ext: 'webm' | 'mp4' = supportedMime.includes('mp4') ? 'mp4' : 'webm';
       setDownloadExt(ext);
 
+      const bitrate = resolution === '2k' ? 12_000_000 : resolution === '1080p' ? 8_000_000 : 4_500_000;
       const recorder = new MediaRecorder(
         combinedStream,
         supportedMime
-          ? { mimeType: supportedMime, videoBitsPerSecond: resolution === '1080p' ? 8_000_000 : 4_500_000 }
+          ? { mimeType: supportedMime, videoBitsPerSecond: bitrate }
           : undefined
       );
       recorderRef.current = recorder;
@@ -128,7 +133,6 @@ export function ExportModal({
         };
       });
 
-      // Pre-seek any video clips to their starting point
       project.clips
         .filter((c) => c.kind === 'video' && c.src)
         .forEach((c) => {
@@ -153,7 +157,6 @@ export function ExportModal({
           const elapsed = (now - startWall) / 1000;
           const clamped = Math.min(totalDuration, elapsed);
 
-          // Keep active HTMLVideoElements synced
           project.clips
             .filter((c) => c.kind === 'video' && c.src && clamped >= c.start && clamped < c.start + c.duration)
             .forEach((c) => {
@@ -199,6 +202,7 @@ export function ExportModal({
 
       if (cancelledRef.current) {
         setStatus('idle');
+        await setScreenKeepAwake(false);
         return;
       }
 
@@ -208,9 +212,11 @@ export function ExportModal({
       setDownloadUrl(url);
       setProgress(100);
       setStatus('done');
+      await setScreenKeepAwake(false);
       await handleSaveExportedBlob(blob, ext);
     } catch (err) {
       audioEngine.stopTimelineAudio();
+      await setScreenKeepAwake(false);
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Export failed');
     }
@@ -223,6 +229,7 @@ export function ExportModal({
       recorderRef.current.stop();
     }
     audioEngine.stopTimelineAudio();
+    void setScreenKeepAwake(false);
     onClose();
   };
 
@@ -265,18 +272,18 @@ export function ExportModal({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-3">
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-neutral-300 block">
                     {t(lang, 'resolution')}
                   </label>
-                  <div className="grid grid-cols-2 gap-1.5" dir="ltr">
-                    {(['720p', '1080p'] as const).map((res) => (
+                  <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                    {(['720p', '1080p', '2k'] as const).map((res) => (
                       <button
                         key={res}
                         type="button"
                         onClick={() => setResolution(res)}
-                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer ${
+                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer uppercase ${
                           resolution === res
                             ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
                             : 'bg-[#100e13] border-white/10 text-neutral-300'
@@ -304,7 +311,7 @@ export function ExportModal({
                             : 'bg-[#100e13] border-white/10 text-neutral-300'
                         }`}
                       >
-                        {f}
+                        {f} FPS
                       </button>
                     ))}
                   </div>
@@ -317,7 +324,7 @@ export function ExportModal({
               </div>
             </>
           ) : status === 'rendering' ? (
-            <div className="py-6 space-y-4 text-center">
+            <div className="py-5 space-y-4 text-center">
               <Loader2 className="w-8 h-8 text-[#f24957] animate-spin mx-auto" />
               <div className="text-sm font-semibold text-white">
                 {t(lang, 'exporting')}
@@ -330,6 +337,10 @@ export function ExportModal({
               </div>
               <div className="font-mono-tabular text-xs text-neutral-300">
                 {progress}%
+              </div>
+              <div className="inline-flex items-center gap-1.5 text-[11px] text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-1.5">
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+                <span>{t(lang, 'keepScreenAwakeActive')}</span>
               </div>
             </div>
           ) : status === 'done' ? (

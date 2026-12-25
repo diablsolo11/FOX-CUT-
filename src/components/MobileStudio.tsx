@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRightLeft,
+  Captions,
   ChevronRight,
   Copy,
   Download,
@@ -34,6 +35,7 @@ import {
   TimelineClip,
   TransitionType,
 } from '../types/editor';
+import { CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
 import { MobileBottomSheet, MobileSheetType } from './MobileBottomSheet';
 import { MobileTimeline } from './MobileTimeline';
 import { RedFoxLogo } from './RedFoxLogo';
@@ -68,9 +70,11 @@ interface MobileStudioProps {
   onSplitAtPlayhead: () => void;
   onDuplicateSelected: () => void;
   onDeleteSelected: () => void;
-  onImportFiles: (files: FileList | null) => void;
+  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean) => void;
+  onAddRecordedAudio: (blob: Blob) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
   onAddTextPreset: (templateId: string) => void;
+  onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
@@ -116,8 +120,10 @@ export function MobileStudio({
   onDuplicateSelected,
   onDeleteSelected,
   onImportFiles,
+  onAddRecordedAudio,
   onAddMediaToTimeline,
   onAddTextPreset,
+  onAddCaptions,
   onAddSticker,
   onApplyFilter,
   onApplyTransition,
@@ -143,7 +149,6 @@ export function MobileStudio({
 
   const dims = getCanvasDimensions(project.aspectRatio, 'preview');
 
-  // Measure actual stage container so canvas fits ANY phone screen without clipping or overflow
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -269,19 +274,21 @@ export function MobileStudio({
       currentTime < selectedClip.start + selectedClip.duration - 0.25
   );
 
-  // Main bottom toolbar items (thumb-zone 44px+ targets)
+  // Main bottom toolbar items (thumb-zone 48px targets with Captions & Transitions directly reachable)
   const rootTools: { id: MobileSheetType; label: string; icon: React.ReactNode }[] = [
     { id: 'media', label: t(lang, 'tabMedia'), icon: <FolderOpen className="w-5 h-5" /> },
     { id: 'audio', label: t(lang, 'tabAudio'), icon: <Music className="w-5 h-5" /> },
     { id: 'text', label: t(lang, 'tabText'), icon: <Type className="w-5 h-5" /> },
+    { id: 'captions', label: t(lang, 'tabCaptions'), icon: <Captions className="w-5 h-5" /> },
     { id: 'filters', label: t(lang, 'tabFilters'), icon: <Palette className="w-5 h-5" /> },
+    { id: 'transitions', label: t(lang, 'tabTransitions'), icon: <ArrowRightLeft className="w-5 h-5" /> },
     { id: 'stickers', label: t(lang, 'tabStickers'), icon: <Sparkles className="w-5 h-5" /> },
     { id: 'format', label: t(lang, 'mobileFormat'), icon: <Ratio className="w-5 h-5" /> },
   ];
 
   return (
     <div className="h-[100dvh] w-full max-w-[100vw] flex flex-col bg-[#0b0a0d] text-white overflow-hidden select-none">
-      {/* Compact CapCut Mobile Top Bar (safe-area aware for all Android notches/status bars) */}
+      {/* Compact CapCut Mobile Top Bar (safe-area aware) */}
       <header className="shrink-0 pt-safe bg-[#131116]/95 backdrop-blur-md border-b border-white/[0.08] z-30">
         <div className="h-12 px-2.5 flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-0.5 min-w-0">
@@ -291,7 +298,7 @@ export function MobileStudio({
               title={t(lang, 'homeBack')}
               className="min-h-[44px] px-2 rounded-xl text-neutral-200 hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <RedFoxLogo className="w-6 h-6 shrink-0" />
+              <RedFoxLogo className="w-7 h-7 rounded-full shrink-0" />
               <span className="font-display text-base font-extrabold text-white whitespace-nowrap">
                 Fox<span className="text-[#f24957]">Cut</span>
               </span>
@@ -343,7 +350,7 @@ export function MobileStudio({
         </div>
       </header>
 
-      {/* Main Live Video Preview Viewport (exact ResizeObserver fit on EVERY phone screen) */}
+      {/* Main Live Video Preview Viewport */}
       <div
         ref={stageRef}
         className="flex-1 min-h-0 w-full flex items-center justify-center p-2 bg-[#08070a] relative overflow-hidden"
@@ -440,16 +447,16 @@ export function MobileStudio({
         onUpdateClipTiming={onUpdateClipTiming}
       />
 
-      {/* CapCut Mobile Thumb-Zone Bottom Tool Bar (64px) */}
+      {/* CapCut Mobile Thumb-Zone Bottom Tool Bar */}
       <nav className="h-16 shrink-0 bg-[#131116]/95 backdrop-blur-md border-t border-white/[0.08] px-2 pb-safe flex items-center overflow-x-auto no-scrollbar z-30">
         {!selectedClip ? (
-          <div className="w-full flex items-center justify-around gap-1">
+          <div className="flex items-center justify-start sm:justify-around gap-1 min-w-full">
             {rootTools.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSheet(item.id)}
-                className={`min-w-[54px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 ${
+                className={`min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 shrink-0 ${
                   activeSheet === item.id
                     ? 'text-[#f24957]'
                     : 'text-neutral-300 hover:text-white'
@@ -463,7 +470,6 @@ export function MobileStudio({
             ))}
           </div>
         ) : (
-          /* Contextual Clip Editing Bar (CapCut signature!) */
           <div className="w-full flex items-center justify-start sm:justify-around gap-1.5">
             <button
               type="button"
@@ -564,8 +570,10 @@ export function MobileStudio({
         selectedClip={selectedClip}
         onClose={() => setActiveSheet(null)}
         onImportFiles={onImportFiles}
+        onAddRecordedAudio={onAddRecordedAudio}
         onAddMediaToTimeline={onAddMediaToTimeline}
         onAddTextPreset={onAddTextPreset}
+        onAddCaptions={onAddCaptions}
         onAddSticker={onAddSticker}
         onApplyFilter={onApplyFilter}
         onApplyTransition={onApplyTransition}

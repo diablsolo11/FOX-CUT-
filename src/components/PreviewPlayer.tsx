@@ -33,7 +33,7 @@ interface PreviewPlayerProps {
   onUpdateClipPosition: (clipId: string, x: number, y: number, commit?: boolean) => void;
 }
 
-const ASPECT_RATIOS: AspectRatio[] = ['16:9', '9:16', '1:1', '4:5'];
+const ASPECT_RATIOS: AspectRatio[] = ['9:16', '16:9', '1:1', '4:5', '4:3', '3:4', '21:9'];
 
 export function PreviewPlayer({
   project,

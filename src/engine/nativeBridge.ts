@@ -25,8 +25,24 @@ interface CapacitorGlobal {
   };
 }
 
+interface AndroidKeepAwakeBridge {
+  setKeepScreenOn?: (keepOn: boolean) => void;
+}
+
+interface WakeLockSentinelLike {
+  released?: boolean;
+  release: () => Promise<void>;
+}
+
+let activeWakeLock: WakeLockSentinelLike | null = null;
+let wakeLockDesired = false;
+
 function getCapacitor(): CapacitorGlobal | undefined {
   return (window as unknown as { Capacitor?: CapacitorGlobal }).Capacitor;
+}
+
+function getAndroidKeepAwake(): AndroidKeepAwakeBridge | undefined {
+  return (window as unknown as { AndroidKeepAwake?: AndroidKeepAwakeBridge }).AndroidKeepAwake;
 }
 
 export function isNativeAndroidApp(): boolean {
@@ -48,6 +64,78 @@ export async function requestPhoneMediaPermissions(): Promise<boolean> {
     // Web browser or permission already handled by OS file picker
   }
   return true;
+}
+
+export async function requestMicrophonePermission(): Promise<boolean> {
+  try {
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((tr) => tr.stop());
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+async function acquireWebWakeLock(): Promise<boolean> {
+  try {
+    const nav = navigator as unknown as {
+      wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
+    };
+    if (nav.wakeLock?.request) {
+      activeWakeLock = await nav.wakeLock.request('screen');
+      return true;
+    }
+  } catch {
+    // Wake Lock not supported or blocked
+  }
+  return false;
+}
+
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && wakeLockDesired) {
+      void acquireWebWakeLock();
+    }
+  });
+}
+
+/**
+ * Keeps the phone screen awake during long video rendering/export.
+ * Uses native Android WindowManager FLAG_KEEP_SCREEN_ON inside the APK
+ * AND the standard Screen Wake Lock API in mobile/desktop browsers.
+ */
+export async function setScreenKeepAwake(keepOn: boolean): Promise<boolean> {
+  wakeLockDesired = keepOn;
+  let engaged = false;
+
+  // 1. Native Android APK bridge (FLAG_KEEP_SCREEN_ON)
+  try {
+    const androidBridge = getAndroidKeepAwake();
+    if (androidBridge?.setKeepScreenOn) {
+      androidBridge.setKeepScreenOn(keepOn);
+      engaged = keepOn;
+    }
+  } catch {
+    // ignore
+  }
+
+  // 2. Web Screen Wake Lock API
+  if (keepOn) {
+    const webOk = await acquireWebWakeLock();
+    engaged = engaged || webOk;
+  } else if (activeWakeLock) {
+    try {
+      await activeWakeLock.release();
+    } catch {
+      // ignore
+    }
+    activeWakeLock = null;
+  }
+
+  return engaged;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {

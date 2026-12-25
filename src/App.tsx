@@ -17,9 +17,10 @@ import {
   STICKER_PRESETS,
   TEXT_PRESET_TEMPLATES,
 } from './data/presets';
+import { CaptionSegment, CaptionStyleId } from './components/AutoCaptionsPanel';
 import { audioEngine } from './engine/audioSynth';
 import { MediaCache } from './engine/canvasRenderer';
-import { createMediaAssetFromFile, getProjectDuration } from './engine/mediaUtils';
+import { createAudioAssetFromBlob, createMediaAssetFromFile, getProjectDuration } from './engine/mediaUtils';
 import { requestPhoneMediaPermissions } from './engine/nativeBridge';
 import {
   AspectRatio,
@@ -322,19 +323,6 @@ export default function App() {
     });
   }, []);
 
-  // File import handler (real local videos, photos, audio)
-  const handleImportFiles = useCallback(async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    const created: MediaAsset[] = [];
-    for (const file of Array.from(files)) {
-      const asset = await createMediaAssetFromFile(file);
-      if (asset) created.push(asset);
-    }
-    if (created.length > 0) {
-      setUploadedAssets((prev) => [...created, ...prev]);
-    }
-  }, []);
-
   // Add media asset to appropriate track
   const handleAddMediaToTimeline = useCallback(
     (asset: MediaAsset) => {
@@ -342,7 +330,9 @@ export default function App() {
       const trackClips = project.clips.filter((c) => c.track === track);
       const endOfTrack = trackClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
       const insertStart =
-        track === 'audio' && asset.id.startsWith('sfx-') ? currentTime : endOfTrack;
+        track === 'audio' && (asset.id.startsWith('sfx-') || asset.id.startsWith('voice-'))
+          ? currentTime
+          : endOfTrack;
 
       const displayName = lang === 'ar' ? asset.nameAr || asset.name : asset.name;
       const newClip = createBaseClip({
@@ -366,6 +356,71 @@ export default function App() {
       setSelectedClipId(newClip.id);
     },
     [project.clips, currentTime, lang, commitProject]
+  );
+
+  // File import handler (real local videos, photos, audio from phone)
+  const handleImportFiles = useCallback(
+    async (files: FileList | null, autoAddToTimeline = false) => {
+      if (!files || files.length === 0) return;
+      const created: MediaAsset[] = [];
+      for (const file of Array.from(files)) {
+        const asset = await createMediaAssetFromFile(file);
+        if (asset) created.push(asset);
+      }
+      if (created.length > 0) {
+        setUploadedAssets((prev) => [...created, ...prev]);
+        if (autoAddToTimeline) {
+          let videoCursor = project.clips
+            .filter((c) => c.track === 'video')
+            .reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+          let audioCursor =
+            created.every((a) => a.kind === 'audio')
+              ? currentTime
+              : project.clips
+                  .filter((c) => c.track === 'audio')
+                  .reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+
+          const addedClips: TimelineClip[] = created.map((asset, idx) => {
+            const isAudio = asset.kind === 'audio';
+            const start = isAudio ? audioCursor : videoCursor;
+            const dur = Number(Math.max(0.6, asset.duration).toFixed(2));
+            if (isAudio) audioCursor += dur;
+            else videoCursor += dur;
+
+            return createBaseClip({
+              id: `clip-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+              track: isAudio ? 'audio' : 'video',
+              kind: asset.kind,
+              name: asset.name,
+              assetId: asset.id,
+              src: asset.src,
+              thumbnail: asset.thumbnail,
+              waveform: asset.waveform,
+              start: Number(start.toFixed(2)),
+              duration: dur,
+              mediaDuration: asset.kind === 'image' ? 30 : asset.duration,
+              motion: asset.kind === 'image' ? 'zoom-in' : 'none',
+              transitionIn: !isAudio && (videoCursor > dur || idx > 0) ? 'crossfade' : 'none',
+            });
+          });
+
+          commitProject((prev) => ({ ...prev, clips: [...prev.clips, ...addedClips] }));
+          if (addedClips[0]) setSelectedClipId(addedClips[0].id);
+        }
+      }
+    },
+    [project.clips, currentTime, commitProject]
+  );
+
+  // Add recorded microphone voiceover directly to the audio track at playhead
+  const handleAddRecordedAudio = useCallback(
+    async (blob: Blob) => {
+      const label = lang === 'ar' ? 'تعليق صوتي' : 'Voiceover';
+      const asset = await createAudioAssetFromBlob(blob, `${label} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      setUploadedAssets((prev) => [asset, ...prev]);
+      handleAddMediaToTimeline(asset);
+    },
+    [lang, handleAddMediaToTimeline]
   );
 
   // Add Text overlay preset at playhead
@@ -393,6 +448,77 @@ export default function App() {
       setSelectedClipId(newClip.id);
     },
     [currentTime, lang, commitProject]
+  );
+
+  // Add Arabic / English Speech-to-Text Auto Captions sequence at playhead
+  const handleAddCaptions = useCallback(
+    (segments: CaptionSegment[], style: CaptionStyleId) => {
+      if (segments.length === 0) return;
+      let cursor = Number(currentTime.toFixed(2));
+      const newClips: TimelineClip[] = segments.map((seg, idx) => {
+        const start = cursor;
+        cursor = Number((cursor + seg.duration + 0.08).toFixed(2));
+        const textStyle =
+          style === 'reels'
+            ? {
+                fontFamily: 'Cairo' as const,
+                fontSize: 54,
+                fontWeight: 800 as const,
+                color: '#fef08a',
+                backgroundColor: '#0b0a0e',
+                backgroundOpacity: 0.82,
+                strokeColor: '#000000',
+                strokeWidth: 4,
+                align: 'center' as const,
+                animation: 'pop' as const,
+              }
+            : style === 'redfox'
+            ? {
+                fontFamily: 'Cairo' as const,
+                fontSize: 48,
+                fontWeight: 800 as const,
+                color: '#ffffff',
+                backgroundColor: '#d92b3a',
+                backgroundOpacity: 0.92,
+                strokeColor: '#000000',
+                strokeWidth: 0,
+                align: 'center' as const,
+                animation: 'slide-up' as const,
+              }
+            : {
+                fontFamily: 'Tajawal' as const,
+                fontSize: 42,
+                fontWeight: 700 as const,
+                color: '#ffffff',
+                backgroundColor: '#000000',
+                backgroundOpacity: 0.68,
+                strokeColor: '#000000',
+                strokeWidth: 0,
+                align: 'center' as const,
+                animation: 'fade' as const,
+              };
+
+        return createBaseClip({
+          id: `cap-${Date.now()}-${idx}`,
+          track: 'overlay',
+          kind: 'text',
+          name: seg.text.slice(0, 22),
+          start,
+          duration: seg.duration,
+          mediaDuration: 30,
+          x: 0.5,
+          y: 0.82,
+          text: {
+            ...textStyle,
+            content: seg.text,
+          },
+        });
+      });
+
+      commitProject((prev) => ({ ...prev, clips: [...prev.clips, ...newClips] }));
+      if (newClips[0]) setSelectedClipId(newClips[0].id);
+    },
+    [currentTime, commitProject]
   );
 
   // Add Sticker overlay at playhead
@@ -767,9 +893,11 @@ export default function App() {
           onSplitAtPlayhead={handleSplitAtPlayhead}
           onDuplicateSelected={handleDuplicateSelected}
           onDeleteSelected={handleDeleteSelected}
-          onImportFiles={(files) => void handleImportFiles(files)}
+          onImportFiles={(files, autoAdd) => void handleImportFiles(files, autoAdd)}
+          onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
           onAddMediaToTimeline={handleAddMediaToTimeline}
           onAddTextPreset={handleAddTextPreset}
+          onAddCaptions={handleAddCaptions}
           onAddSticker={handleAddSticker}
           onApplyFilter={handleApplyFilter}
           onApplyTransition={handleApplyTransition}
@@ -810,9 +938,11 @@ export default function App() {
               onChangeTab={setActiveTab}
               uploadedAssets={uploadedAssets}
               selectedClip={selectedClip}
-              onImportFiles={(files) => void handleImportFiles(files)}
+              onImportFiles={(files, autoAdd) => void handleImportFiles(files, autoAdd)}
+              onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
               onAddMediaToTimeline={handleAddMediaToTimeline}
               onAddTextPreset={handleAddTextPreset}
+              onAddCaptions={handleAddCaptions}
               onAddSticker={handleAddSticker}
               onApplyFilter={handleApplyFilter}
               onApplyTransition={handleApplyTransition}

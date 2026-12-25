@@ -2,30 +2,27 @@ import { AspectRatio, MediaAsset, TimelineClip } from '../types/editor';
 
 export function getCanvasDimensions(
   aspectRatio: AspectRatio,
-  quality: 'preview' | '720p' | '1080p' = 'preview'
+  quality: 'preview' | '720p' | '1080p' | '2k' = 'preview'
 ): { width: number; height: number } {
-  const scale = quality === '1080p' ? 1 : quality === '720p' ? 0.6667 : 0.6667;
+  const scale =
+    quality === '2k' ? 1.3333 : quality === '1080p' ? 1 : quality === '720p' ? 0.6667 : 0.6667;
+  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+
   switch (aspectRatio) {
     case '16:9':
-      return {
-        width: Math.round(1920 * scale),
-        height: Math.round(1080 * scale),
-      };
+      return { width: even(1920 * scale), height: even(1080 * scale) };
     case '9:16':
-      return {
-        width: Math.round(1080 * scale),
-        height: Math.round(1920 * scale),
-      };
+      return { width: even(1080 * scale), height: even(1920 * scale) };
     case '1:1':
-      return {
-        width: Math.round(1080 * scale),
-        height: Math.round(1080 * scale),
-      };
+      return { width: even(1080 * scale), height: even(1080 * scale) };
     case '4:5':
-      return {
-        width: Math.round(1080 * scale),
-        height: Math.round(1350 * scale),
-      };
+      return { width: even(1080 * scale), height: even(1350 * scale) };
+    case '4:3':
+      return { width: even(1440 * scale), height: even(1080 * scale) };
+    case '3:4':
+      return { width: even(1080 * scale), height: even(1440 * scale) };
+    case '21:9':
+      return { width: even(2100 * scale), height: even(900 * scale) };
   }
 }
 
@@ -70,11 +67,50 @@ export function extractWaveformFromBuffer(buffer: AudioBuffer, bars = 64): numbe
   return peaks.map((p) => Math.max(0.08, Math.min(1, p / maxPeak)));
 }
 
+export async function createAudioAssetFromBlob(blob: Blob, name: string): Promise<MediaAsset> {
+  const url = URL.createObjectURL(blob);
+  const id = `voice-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    const arrayBuf = await blob.arrayBuffer();
+    const AudioCtx =
+      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new AudioCtx();
+    const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+    const waveform = extractWaveformFromBuffer(decoded, 64);
+    await ctx.close();
+    return {
+      id,
+      name,
+      kind: 'audio',
+      src: url,
+      duration: Math.max(0.6, decoded.duration || 3),
+      waveform,
+    };
+  } catch {
+    return {
+      id,
+      name,
+      kind: 'audio',
+      src: url,
+      duration: 5,
+      waveform: Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 19) % 70) / 100),
+    };
+  }
+}
+
 export async function createMediaAssetFromFile(file: File): Promise<MediaAsset | null> {
   const url = URL.createObjectURL(file);
   const id = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const lower = file.name.toLowerCase();
 
-  if (file.type.startsWith('video/')) {
+  const isVideo =
+    file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|mkv|3gp)$/.test(lower);
+  const isImage =
+    file.type.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|bmp|avif)$/.test(lower);
+  const isAudio =
+    file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac|opus|wma)$/.test(lower);
+
+  if (isVideo) {
     return new Promise((resolve) => {
       const video = document.createElement('video');
       video.preload = 'metadata';
@@ -115,7 +151,7 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
           kind: 'video',
           src: url,
           thumbnail,
-          duration: Number.isFinite(video.duration) && video.duration > 0 ? Math.min(video.duration, 180) : 5,
+          duration: Number.isFinite(video.duration) && video.duration > 0 ? Math.min(video.duration, 300) : 5,
           width: video.videoWidth || 1280,
           height: video.videoHeight || 720,
         });
@@ -128,7 +164,7 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
     });
   }
 
-  if (file.type.startsWith('image/')) {
+  if (isImage) {
     return new Promise((resolve) => {
       const img = new Image();
       img.onload = () => {
@@ -148,7 +184,7 @@ export async function createMediaAssetFromFile(file: File): Promise<MediaAsset |
     });
   }
 
-  if (file.type.startsWith('audio/')) {
+  if (isAudio) {
     try {
       const arrayBuf = await file.arrayBuffer();
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;

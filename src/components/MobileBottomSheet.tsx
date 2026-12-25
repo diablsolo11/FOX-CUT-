@@ -8,41 +8,51 @@ import {
   Film,
   FlipHorizontal,
   FlipVertical,
+  Mic,
   Play,
   Plus,
   RotateCcw,
+  RotateCw,
+  Sparkles,
   Square,
   Upload,
+  VolumeX,
 } from 'lucide-react';
 import {
+  ASPECT_RATIO_OPTIONS,
   BUILTIN_AUDIO_ASSETS,
   DEFAULT_ADJUSTMENTS,
   FILTER_PRESETS,
   STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
+  TEXT_FONT_OPTIONS,
   TEXT_PRESET_TEMPLATES,
   TRANSITION_PRESETS,
 } from '../data/presets';
 import { audioEngine } from '../engine/audioSynth';
-import { requestPhoneMediaPermissions } from '../engine/nativeBridge';
+import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
+  CanvasBgMode,
   EditorProject,
   Language,
   MediaAsset,
   MotionPreset,
   StickerType,
   TextAnimation,
+  TextFontFamily,
   TimelineClip,
   TransitionType,
 } from '../types/editor';
+import { AutoCaptionsPanel, CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
 
 export type MobileSheetType =
   | null
   | 'media'
   | 'audio'
   | 'text'
+  | 'captions'
   | 'filters'
   | 'transitions'
   | 'stickers'
@@ -56,9 +66,11 @@ interface MobileBottomSheetProps {
   uploadedAssets: MediaAsset[];
   selectedClip: TimelineClip | null;
   onClose: () => void;
-  onImportFiles: (files: FileList | null) => void;
+  onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean) => void;
+  onAddRecordedAudio: (blob: Blob) => void;
   onAddMediaToTimeline: (asset: MediaAsset) => void;
   onAddTextPreset: (templateId: string) => void;
+  onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
@@ -68,7 +80,7 @@ interface MobileBottomSheetProps {
   onUpdateClip: (clipId: string, updater: (clip: TimelineClip) => TimelineClip, commit?: boolean) => void;
 }
 
-const SWATCHES = ['#ffffff', '#fef08a', '#f24957', '#fb7185', '#f97316', '#38bdf8', '#0d0e11'];
+const SWATCHES = ['#ffffff', '#fef08a', '#f24957', '#fbbf24', '#10b981', '#38bdf8', '#c084fc', '#0d0e11'];
 
 function TouchSlider({
   label,
@@ -120,8 +132,10 @@ export function MobileBottomSheet({
   selectedClip,
   onClose,
   onImportFiles,
+  onAddRecordedAudio,
   onAddMediaToTimeline,
   onAddTextPreset,
+  onAddCaptions,
   onAddSticker,
   onApplyFilter,
   onApplyTransition,
@@ -134,6 +148,10 @@ export function MobileBottomSheet({
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'basic' | 'color' | 'motion'>('basic');
+  const [stickerCat, setStickerCat] = useState<'all' | 'social' | 'badge' | 'fx'>('all');
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<BlobPart[]>([]);
 
   if (!sheet) return null;
 
@@ -141,6 +159,7 @@ export function MobileBottomSheet({
     media: t(lang, 'tabMedia'),
     audio: t(lang, 'tabAudio'),
     text: t(lang, 'tabText'),
+    captions: t(lang, 'captionsTitle'),
     filters: t(lang, 'tabFilters'),
     transitions: t(lang, 'tabTransitions'),
     stickers: t(lang, 'tabStickers'),
@@ -158,23 +177,55 @@ export function MobileBottomSheet({
     }
   };
 
+  const toggleVoiceRecording = async () => {
+    if (isRecordingVoice) {
+      voiceRecorderRef.current?.stop();
+      setIsRecordingVoice(false);
+      return;
+    }
+
+    try {
+      await requestMicrophonePermission();
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(stream);
+      voiceChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size > 0) {
+          onAddRecordedAudio(blob);
+          onClose();
+        }
+      };
+      voiceRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingVoice(true);
+    } catch {
+      setIsRecordingVoice(false);
+    }
+  };
+
   const patch = (updater: (c: TimelineClip) => TimelineClip, commit = false) => {
     if (!selectedClip) return;
     onUpdateClip(selectedClip.id, updater, commit);
   };
 
   const selectedVisual = selectedClip && selectedClip.track === 'video' ? selectedClip : null;
+  const filteredStickers =
+    stickerCat === 'all'
+      ? STICKER_PRESETS
+      : STICKER_PRESETS.filter((s) => s.category === stickerCat);
 
   return (
     <div className="fixed inset-x-0 bottom-0 z-40 flex flex-col justify-end pointer-events-none">
-      {/* Translucent CapCut Mobile half-sheet keeping video preview visible above! */}
-      <div className="pointer-events-auto w-full max-h-[54vh] bg-[#14171f]/95 backdrop-blur-xl border-t border-white/12 rounded-t-3xl shadow-2xl flex flex-col overflow-hidden pb-safe">
-        {/* Grab handle */}
+      <div className="pointer-events-auto w-full max-h-[58vh] bg-[#14171f]/95 backdrop-blur-xl border-t border-white/12 rounded-t-3xl shadow-2xl flex flex-col overflow-hidden pb-safe">
         <div className="pt-2.5 pb-1 flex justify-center shrink-0">
           <div className="w-10 h-1 rounded-full bg-white/20" />
         </div>
 
-        {/* Sheet Header */}
         <div className="px-4 pb-2.5 border-b border-white/[0.07] flex items-center justify-between gap-3 shrink-0">
           <h3 className="font-display text-sm font-bold text-white truncate">
             {titles[sheet]}
@@ -184,6 +235,10 @@ export function MobileBottomSheet({
             onClick={() => {
               audioEngine.stopPreview();
               setPreviewAudioId(null);
+              if (isRecordingVoice) {
+                voiceRecorderRef.current?.stop();
+                setIsRecordingVoice(false);
+              }
               onClose();
             }}
             className="min-h-[38px] px-3.5 rounded-xl bg-[#d92b3a] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shrink-0"
@@ -193,7 +248,6 @@ export function MobileBottomSheet({
           </button>
         </div>
 
-        {/* Sheet Body */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {sheet === 'media' && (
             <>
@@ -204,8 +258,9 @@ export function MobileBottomSheet({
                 accept="video/*,image/*,audio/*"
                 className="hidden"
                 onChange={(e) => {
-                  onImportFiles(e.target.files);
+                  onImportFiles(e.target.files, true);
                   e.target.value = '';
+                  onClose();
                 }}
               />
               <button
@@ -214,7 +269,7 @@ export function MobileBottomSheet({
                   await requestPhoneMediaPermissions();
                   fileInputRef.current?.click();
                 }}
-                className="w-full min-h-[52px] rounded-2xl bg-[#f24957]/14 border border-[#f24957]/50 text-[#f24957] text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform"
+                className="w-full min-h-[52px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform"
               >
                 <Upload className="w-4 h-4" />
                 <span>{t(lang, 'importMedia')}</span>
@@ -309,24 +364,39 @@ export function MobileBottomSheet({
                 ref={audioInputRef}
                 type="file"
                 multiple
-                accept="audio/*"
+                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac"
                 className="hidden"
                 onChange={(e) => {
-                  onImportFiles(e.target.files);
+                  onImportFiles(e.target.files, true);
                   e.target.value = '';
+                  onClose();
                 }}
               />
-              <button
-                type="button"
-                onClick={async () => {
-                  await requestPhoneMediaPermissions();
-                  audioInputRef.current?.click();
-                }}
-                className="w-full min-h-[48px] rounded-2xl bg-[#1b202b] border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
-              >
-                <Upload className="w-4 h-4 text-[#f24957]" />
-                <span>{t(lang, 'importAudio')}</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await requestPhoneMediaPermissions();
+                    audioInputRef.current?.click();
+                  }}
+                  className="w-full min-h-[50px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98]"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>{t(lang, 'importAudio')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void toggleVoiceRecording()}
+                  className={`w-full min-h-[50px] rounded-2xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] ${
+                    isRecordingVoice
+                      ? 'bg-rose-600 border-rose-400 text-white animate-pulse'
+                      : 'bg-[#1b202b] border-white/15 text-white'
+                  }`}
+                >
+                  <Mic className="w-4 h-4 text-[#f24957]" />
+                  <span>{isRecordingVoice ? t(lang, 'stopVoiceover') : t(lang, 'recordVoiceover')}</span>
+                </button>
+              </div>
 
               <div className="space-y-2">
                 {[...uploadedAssets.filter((a) => a.kind === 'audio'), ...BUILTIN_AUDIO_ASSETS].map(
@@ -376,6 +446,17 @@ export function MobileBottomSheet({
                 )}
               </div>
             </>
+          )}
+
+          {sheet === 'captions' && (
+            <AutoCaptionsPanel
+              lang={lang}
+              compact
+              onAddCaptions={(segments, style) => {
+                onAddCaptions(segments, style);
+                onClose();
+              }}
+            />
           )}
 
           {sheet === 'text' && (
@@ -453,7 +534,7 @@ export function MobileBottomSheet({
                   onChange={onChangeTransitionDuration}
                 />
               )}
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-3 gap-2">
                 {TRANSITION_PRESETS.map((tr) => {
                   const active = selectedVisual?.transitionIn === tr.id;
                   return (
@@ -461,7 +542,7 @@ export function MobileBottomSheet({
                       key={tr.id}
                       type="button"
                       onClick={() => onApplyTransition(tr.id)}
-                      className={`min-h-[68px] p-3 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
+                      className={`min-h-[62px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
                         active
                           ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
@@ -479,31 +560,56 @@ export function MobileBottomSheet({
           )}
 
           {sheet === 'stickers' && (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {STICKER_PRESETS.map((st) => (
-                <button
-                  key={st.type}
-                  type="button"
-                  onClick={() => {
-                    onAddSticker(st.type);
-                    onClose();
-                  }}
-                  className="min-h-[68px] p-3.5 rounded-2xl bg-[#1a1e28] border border-white/10 active:border-[#f24957] text-start flex flex-col justify-between gap-2 cursor-pointer"
-                >
-                  <span
-                    className="w-3.5 h-3.5 rounded-sm"
-                    style={{ backgroundColor: st.accentColor }}
-                  />
-                  <div>
-                    <div className="text-xs font-bold text-white truncate">
-                      {lang === 'ar' ? st.nameAr : st.nameEn}
+            <div className="space-y-3">
+              <div className="grid grid-cols-4 gap-1.5">
+                {(
+                  [
+                    ['all', t(lang, 'stickerCatAll')],
+                    ['social', t(lang, 'stickerCatSocial')],
+                    ['badge', t(lang, 'stickerCatBadge')],
+                    ['fx', t(lang, 'stickerCatFx')],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setStickerCat(id)}
+                    className={`min-h-[36px] rounded-xl text-xs font-semibold cursor-pointer border ${
+                      stickerCat === id
+                        ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
+                        : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {filteredStickers.map((st) => (
+                  <button
+                    key={st.type}
+                    type="button"
+                    onClick={() => {
+                      onAddSticker(st.type);
+                      onClose();
+                    }}
+                    className="min-h-[66px] p-3 rounded-2xl bg-[#1a1e28] border border-white/10 active:border-[#f24957] text-start flex flex-col justify-between gap-1.5 cursor-pointer"
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-sm"
+                      style={{ backgroundColor: st.accentColor }}
+                    />
+                    <div>
+                      <div className="text-xs font-bold text-white truncate">
+                        {lang === 'ar' ? st.nameAr : st.nameEn}
+                      </div>
+                      <div className="text-[10px] text-neutral-400 truncate">
+                        {lang === 'ar' ? st.defaultLabelAr : st.defaultLabelEn}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-neutral-400 truncate">
-                      {lang === 'ar' ? st.defaultLabelAr : st.defaultLabelEn}
-                    </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
@@ -513,19 +619,22 @@ export function MobileBottomSheet({
                 <span className="text-xs font-semibold text-neutral-300 block">
                   {t(lang, 'canvasFormat')}
                 </span>
-                <div className="grid grid-cols-4 gap-2" dir="ltr">
-                  {(['9:16', '16:9', '1:1', '4:5'] as AspectRatio[]).map((ar) => (
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2" dir="ltr">
+                  {ASPECT_RATIO_OPTIONS.map((ar) => (
                     <button
-                      key={ar}
+                      key={ar.id}
                       type="button"
-                      onClick={() => onChangeAspectRatio(ar)}
-                      className={`min-h-[54px] rounded-2xl border text-xs font-mono-tabular font-semibold cursor-pointer ${
-                        project.aspectRatio === ar
+                      onClick={() => onChangeAspectRatio(ar.id)}
+                      className={`min-h-[54px] px-2 rounded-2xl border flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                        project.aspectRatio === ar.id
                           ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                       }`}
                     >
-                      {ar}
+                      <span className="text-xs font-mono-tabular font-bold">{ar.id}</span>
+                      <span className="text-[10px] text-neutral-400 truncate max-w-full">
+                        {lang === 'ar' ? ar.labelAr : ar.labelEn}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -588,6 +697,58 @@ export function MobileBottomSheet({
 
               {inspectorTab === 'basic' && (
                 <div className="space-y-3">
+                  {/* Fit Mode + Blurred Backdrop */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, fitMode: 'cover' }), true)}
+                      className={`min-h-[40px] rounded-xl border text-xs font-semibold cursor-pointer ${
+                        (selectedClip.fitMode || 'cover') === 'cover'
+                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
+                          : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                      }`}
+                    >
+                      {t(lang, 'fitCover')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, fitMode: 'contain' }), true)}
+                      className={`min-h-[40px] rounded-xl border text-xs font-semibold cursor-pointer ${
+                        selectedClip.fitMode === 'contain'
+                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
+                          : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                      }`}
+                    >
+                      {t(lang, 'fitContain')}
+                    </button>
+                  </div>
+
+                  {selectedClip.fitMode === 'contain' && (
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          ['blur', t(lang, 'bgBlur')],
+                          ['black', t(lang, 'bgBlack')],
+                          ['redfox', t(lang, 'bgRedFox')],
+                          ['white', t(lang, 'bgWhite')],
+                        ] as [CanvasBgMode, string][]
+                      ).map(([bg, label]) => (
+                        <button
+                          key={bg}
+                          type="button"
+                          onClick={() => patch((c) => ({ ...c, canvasBg: bg }), true)}
+                          className={`min-h-[36px] rounded-xl border text-[11px] font-medium cursor-pointer ${
+                            (selectedClip.canvasBg || 'blur') === bg
+                              ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
+                              : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
                   <TouchSlider
                     label={t(lang, 'scale')}
                     value={Math.round(selectedClip.scale * 100)}
@@ -621,7 +782,7 @@ export function MobileBottomSheet({
                         label={t(lang, 'speed')}
                         value={selectedClip.speed}
                         min={0.25}
-                        max={3}
+                        max={4}
                         step={0.25}
                         unit="x"
                         onChange={(v) => patch((c) => ({ ...c, speed: v }))}
@@ -631,47 +792,77 @@ export function MobileBottomSheet({
                         label={t(lang, 'volume')}
                         value={Math.round(selectedClip.volume * 100)}
                         min={0}
-                        max={150}
+                        max={200}
                         unit="%"
                         onChange={(v) => patch((c) => ({ ...c, volume: v / 100 }))}
                         onCommit={() => patch((c) => c, true)}
                       />
+                      <button
+                        type="button"
+                        onClick={() => patch((c) => ({ ...c, muted: !c.muted }), true)}
+                        className={`w-full min-h-[42px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                          selectedClip.muted
+                            ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                            : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                        }`}
+                      >
+                        <VolumeX className="w-4 h-4" />
+                        <span>{t(lang, 'muteClipAudio')}</span>
+                      </button>
                     </>
                   )}
-                  <div className="grid grid-cols-3 gap-2 pt-1">
+                  <div className="grid grid-cols-4 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, rotation: ((c.rotation + 90 + 180) % 360) - 180 }), true)}
+                      className="min-h-[44px] rounded-xl border border-white/10 bg-[#1a1e28] text-[11px] text-neutral-200 flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>90°</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => patch((c) => ({ ...c, flipH: !c.flipH }), true)}
-                      className={`min-h-[44px] rounded-xl border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] rounded-xl border text-[11px] flex items-center justify-center gap-1 cursor-pointer ${
                         selectedClip.flipH
                           ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                       }`}
                     >
-                      <FlipHorizontal className="w-4 h-4" />
+                      <FlipHorizontal className="w-3.5 h-3.5" />
                       <span>{t(lang, 'flipH')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => patch((c) => ({ ...c, flipV: !c.flipV }), true)}
-                      className={`min-h-[44px] rounded-xl border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[44px] rounded-xl border text-[11px] flex items-center justify-center gap-1 cursor-pointer ${
                         selectedClip.flipV
                           ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
                           : 'bg-[#1a1e28] border-white/10 text-neutral-200'
                       }`}
                     >
-                      <FlipVertical className="w-4 h-4" />
+                      <FlipVertical className="w-3.5 h-3.5" />
                       <span>{t(lang, 'flipV')}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         patch(
-                          (c) => ({ ...c, scale: 1, x: 0.5, y: 0.5, rotation: 0, flipH: false, flipV: false, opacity: 1 }),
+                          (c) => ({
+                            ...c,
+                            scale: 1,
+                            x: 0.5,
+                            y: 0.5,
+                            rotation: 0,
+                            flipH: false,
+                            flipV: false,
+                            opacity: 1,
+                            fitMode: 'cover',
+                          }),
                           true
                         )
                       }
-                      className="min-h-[44px] rounded-xl border border-white/10 bg-[#1a1e28] text-xs text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="min-h-[44px] rounded-xl border border-white/10 bg-[#1a1e28] text-[11px] text-neutral-300 flex items-center justify-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>{t(lang, 'resetAll')}</span>
@@ -714,6 +905,43 @@ export function MobileBottomSheet({
                     onChange={(v) => patch((c) => ({ ...c, adjustments: { ...c.adjustments, warmth: v } }))}
                     onCommit={() => patch((c) => c, true)}
                   />
+                  <TouchSlider
+                    label={t(lang, 'hue')}
+                    value={selectedClip.adjustments.hue || 0}
+                    min={-180}
+                    max={180}
+                    unit="°"
+                    onChange={(v) => patch((c) => ({ ...c, adjustments: { ...c.adjustments, hue: v } }))}
+                    onCommit={() => patch((c) => c, true)}
+                  />
+                  <TouchSlider
+                    label={t(lang, 'vignette')}
+                    value={selectedClip.adjustments.vignette || 0}
+                    min={0}
+                    max={100}
+                    unit="%"
+                    onChange={(v) => patch((c) => ({ ...c, adjustments: { ...c.adjustments, vignette: v } }))}
+                    onCommit={() => patch((c) => c, true)}
+                  />
+                  <TouchSlider
+                    label={t(lang, 'fadeMatte')}
+                    value={selectedClip.adjustments.fade || 0}
+                    min={0}
+                    max={60}
+                    unit="%"
+                    onChange={(v) => patch((c) => ({ ...c, adjustments: { ...c.adjustments, fade: v } }))}
+                    onCommit={() => patch((c) => c, true)}
+                  />
+                  <TouchSlider
+                    label={t(lang, 'blur')}
+                    value={selectedClip.adjustments.blur}
+                    min={0}
+                    max={16}
+                    step={0.5}
+                    unit="px"
+                    onChange={(v) => patch((c) => ({ ...c, adjustments: { ...c.adjustments, blur: v } }))}
+                    onCommit={() => patch((c) => c, true)}
+                  />
                   <button
                     type="button"
                     onClick={() =>
@@ -736,6 +964,9 @@ export function MobileBottomSheet({
                       ['zoom-out', t(lang, 'motionZoomOut')],
                       ['pan-left', t(lang, 'motionPanLeft')],
                       ['pan-right', t(lang, 'motionPanRight')],
+                      ['pan-up', t(lang, 'motionPanUp')],
+                      ['pan-down', t(lang, 'motionPanDown')],
+                      ['handheld', t(lang, 'motionHandheld')],
                     ] as [MotionPreset, string][]
                   ).map(([id, label]) => (
                     <button
@@ -772,7 +1003,32 @@ export function MobileBottomSheet({
                 }
                 className="w-full rounded-2xl bg-[#0e1015] border border-white/12 focus:border-[#f24957] focus:outline-none p-3 text-sm text-white"
               />
-              <div className="flex items-center justify-between gap-2">
+
+              {/* Font Picker */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-neutral-300 block">{t(lang, 'fontFamily')}</label>
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                  {TEXT_FONT_OPTIONS.map((font) => (
+                    <button
+                      key={font.id}
+                      type="button"
+                      onClick={() =>
+                        patch((c) => (c.text ? { ...c, text: { ...c.text, fontFamily: font.id as TextFontFamily } } : c), true)
+                      }
+                      style={{ fontFamily: font.id }}
+                      className={`min-h-[38px] px-3 rounded-xl border text-xs whitespace-nowrap shrink-0 cursor-pointer ${
+                        selectedClip.text?.fontFamily === font.id
+                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-bold'
+                          : 'bg-[#1a1e28] border-white/10 text-neutral-200'
+                      }`}
+                    >
+                      {font.id}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar py-1">
                 {SWATCHES.map((col) => (
                   <button
                     key={col}
@@ -781,12 +1037,13 @@ export function MobileBottomSheet({
                       patch((c) => (c.text ? { ...c, text: { ...c.text, color: col } } : c), true)
                     }
                     style={{ backgroundColor: col }}
-                    className={`w-9 h-9 rounded-full border-2 cursor-pointer ${
+                    className={`w-8 h-8 rounded-full border-2 shrink-0 cursor-pointer ${
                       selectedClip.text?.color === col ? 'border-[#f24957] scale-110' : 'border-white/25'
                     }`}
                   />
                 ))}
               </div>
+
               <TouchSlider
                 label={t(lang, 'fontSize')}
                 value={selectedClip.text.fontSize}
@@ -794,6 +1051,15 @@ export function MobileBottomSheet({
                 max={130}
                 unit="px"
                 onChange={(v) => patch((c) => (c.text ? { ...c, text: { ...c.text, fontSize: v } } : c))}
+                onCommit={() => patch((c) => c, true)}
+              />
+              <TouchSlider
+                label={t(lang, 'strokeWidth')}
+                value={selectedClip.text.strokeWidth}
+                min={0}
+                max={10}
+                unit="px"
+                onChange={(v) => patch((c) => (c.text ? { ...c, text: { ...c.text, strokeWidth: v } } : c))}
                 onCommit={() => patch((c) => c, true)}
               />
               <TouchSlider
@@ -807,6 +1073,22 @@ export function MobileBottomSheet({
                 }
                 onCommit={() => patch((c) => c, true)}
               />
+
+              <button
+                type="button"
+                onClick={() =>
+                  patch((c) => (c.text ? { ...c, text: { ...c.text, glow: !c.text.glow } } : c), true)
+                }
+                className={`w-full min-h-[42px] rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer ${
+                  selectedClip.text.glow
+                    ? 'bg-[#f24957]/18 border-[#f24957] text-[#f24957]'
+                    : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>{t(lang, 'textGlow')}</span>
+              </button>
+
               <div className="grid grid-cols-3 gap-2" dir="ltr">
                 {(
                   [
@@ -837,8 +1119,12 @@ export function MobileBottomSheet({
                     ['none', t(lang, 'animNone')],
                     ['fade', t(lang, 'animFade')],
                     ['pop', t(lang, 'animPop')],
+                    ['bounce', t(lang, 'animBounce')],
                     ['slide-up', t(lang, 'animSlideUp')],
+                    ['slide-down', t(lang, 'animSlideDown')],
                     ['typewriter', t(lang, 'animTypewriter')],
+                    ['pulse', t(lang, 'animPulse')],
+                    ['glitch', t(lang, 'animGlitch')],
                   ] as [TextAnimation, string][]
                 ).map(([anim, label]) => (
                   <button
@@ -847,7 +1133,7 @@ export function MobileBottomSheet({
                     onClick={() =>
                       patch((c) => (c.text ? { ...c, text: { ...c.text, animation: anim } } : c), true)
                     }
-                    className={`min-h-[42px] rounded-xl border text-xs cursor-pointer ${
+                    className={`min-h-[40px] rounded-xl border text-xs cursor-pointer ${
                       selectedClip.text?.animation === anim
                         ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-semibold'
                         : 'bg-[#1a1e28] border-white/10 text-neutral-200'
@@ -876,7 +1162,7 @@ export function MobileBottomSheet({
                 }
                 className="w-full min-h-[46px] rounded-2xl bg-[#0e1015] border border-white/12 px-3.5 text-sm text-white"
               />
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar py-1">
                 {SWATCHES.map((col) => (
                   <button
                     key={col}
@@ -885,7 +1171,7 @@ export function MobileBottomSheet({
                       patch((c) => (c.sticker ? { ...c, sticker: { ...c.sticker, accentColor: col } } : c), true)
                     }
                     style={{ backgroundColor: col }}
-                    className={`w-9 h-9 rounded-full border-2 cursor-pointer ${
+                    className={`w-8 h-8 rounded-full border-2 shrink-0 cursor-pointer ${
                       selectedClip.sticker?.accentColor === col ? 'border-[#f24957] scale-110' : 'border-white/25'
                     }`}
                   />

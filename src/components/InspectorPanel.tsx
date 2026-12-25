@@ -6,16 +6,21 @@ import {
   FlipHorizontal,
   FlipVertical,
   RotateCcw,
+  RotateCw,
+  Sparkles,
+  VolumeX,
 } from 'lucide-react';
-import { DEFAULT_ADJUSTMENTS } from '../data/presets';
+import { ASPECT_RATIO_OPTIONS, DEFAULT_ADJUSTMENTS, TEXT_FONT_OPTIONS } from '../data/presets';
 import { formatTimecode } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
+  CanvasBgMode,
   EditorProject,
   Language,
   MotionPreset,
   TextAnimation,
+  TextFontFamily,
   TimelineClip,
 } from '../types/editor';
 
@@ -33,9 +38,10 @@ const SWATCH_COLORS = [
   '#ffffff',
   '#fef08a',
   '#f24957',
-  '#fb7185',
-  '#f97316',
+  '#fbbf24',
+  '#10b981',
   '#38bdf8',
+  '#c084fc',
   '#0d0e11',
 ];
 
@@ -92,10 +98,9 @@ export function InspectorPanel({
 }: InspectorPanelProps) {
   const [visualSubTab, setVisualSubTab] = useState<'basic' | 'color' | 'motion'>('basic');
 
-  // Empty selection: Project Settings
   if (!selectedClip) {
     return (
-      <aside className="w-[288px] shrink-0 bg-[#13151b] border-s border-white/[0.08] flex flex-col overflow-hidden select-none">
+      <aside className="w-[292px] shrink-0 bg-[#13151b] border-s border-white/[0.08] flex flex-col overflow-hidden select-none">
         <div className="h-10 shrink-0 px-4 border-b border-white/[0.06] flex items-center justify-between">
           <h2 className="text-xs font-semibold text-neutral-100">
             {t(lang, 'projectSettings')}
@@ -108,18 +113,21 @@ export function InspectorPanel({
               {t(lang, 'canvasFormat')}
             </label>
             <div className="grid grid-cols-2 gap-1.5" dir="ltr">
-              {(['16:9', '9:16', '1:1', '4:5'] as AspectRatio[]).map((ar) => (
+              {ASPECT_RATIO_OPTIONS.map((ar) => (
                 <button
-                  key={ar}
+                  key={ar.id}
                   type="button"
-                  onClick={() => onChangeAspectRatio(ar)}
-                  className={`py-2 rounded-md text-xs font-mono-tabular border transition-colors cursor-pointer ${
-                    project.aspectRatio === ar
+                  onClick={() => onChangeAspectRatio(ar.id)}
+                  className={`py-2 px-2 rounded-md text-xs border transition-colors cursor-pointer flex items-center justify-between ${
+                    project.aspectRatio === ar.id
                       ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
                       : 'bg-[#181b23] border-white/[0.07] text-neutral-300 hover:border-white/20'
                   }`}
                 >
-                  {ar}
+                  <span className="font-mono-tabular">{ar.id}</span>
+                  <span className="text-[10px] opacity-75 truncate">
+                    {lang === 'ar' ? ar.labelAr.split('/')[0] : ar.labelEn.split('/')[0]}
+                  </span>
                 </button>
               ))}
             </div>
@@ -175,8 +183,7 @@ export function InspectorPanel({
   };
 
   return (
-    <aside className="w-[288px] shrink-0 bg-[#13151b] border-s border-white/[0.08] flex flex-col overflow-hidden select-none">
-      {/* Header */}
+    <aside className="w-[292px] shrink-0 bg-[#13151b] border-s border-white/[0.08] flex flex-col overflow-hidden select-none">
       <div className="h-10 shrink-0 px-4 border-b border-white/[0.06] flex items-center justify-between gap-2">
         <h2 className="text-xs font-semibold text-neutral-100 truncate">
           {selectedClip.name}
@@ -186,7 +193,6 @@ export function InspectorPanel({
         </span>
       </div>
 
-      {/* Video / Image Inspector */}
       {(selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
         <>
           <div className="px-3 pt-2.5 pb-1.5 border-b border-white/[0.06] flex items-center gap-1">
@@ -232,6 +238,7 @@ export function InspectorPanel({
                           flipH: false,
                           flipV: false,
                           opacity: 1,
+                          fitMode: 'cover',
                         }),
                         true
                       )
@@ -242,6 +249,64 @@ export function InspectorPanel({
                     <span>{t(lang, 'resetAll')}</span>
                   </button>
                 </div>
+
+                {/* Fit / Blurred Backdrop */}
+                <div className="space-y-1.5">
+                  <span className="text-[11px] text-neutral-300 block">{t(lang, 'fitModeLabel')}</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, fitMode: 'cover' }), true)}
+                      className={`py-1.5 rounded-md border text-[11px] cursor-pointer ${
+                        (selectedClip.fitMode || 'cover') === 'cover'
+                          ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
+                          : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
+                      }`}
+                    >
+                      {t(lang, 'fitCover')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, fitMode: 'contain' }), true)}
+                      className={`py-1.5 rounded-md border text-[11px] cursor-pointer ${
+                        selectedClip.fitMode === 'contain'
+                          ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
+                          : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
+                      }`}
+                    >
+                      {t(lang, 'fitContain')}
+                    </button>
+                  </div>
+                </div>
+
+                {selectedClip.fitMode === 'contain' && (
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] text-neutral-300 block">{t(lang, 'canvasBgLabel')}</span>
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          ['blur', t(lang, 'bgBlur')],
+                          ['black', t(lang, 'bgBlack')],
+                          ['redfox', t(lang, 'bgRedFox')],
+                          ['white', t(lang, 'bgWhite')],
+                        ] as [CanvasBgMode, string][]
+                      ).map(([bg, label]) => (
+                        <button
+                          key={bg}
+                          type="button"
+                          onClick={() => patch((c) => ({ ...c, canvasBg: bg }), true)}
+                          className={`py-1.5 rounded border text-[10px] cursor-pointer ${
+                            (selectedClip.canvasBg || 'blur') === bg
+                              ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957]'
+                              : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <SliderRow
                   label={t(lang, 'scale')}
@@ -295,11 +360,19 @@ export function InspectorPanel({
 
                 <div className="space-y-1.5 pt-1">
                   <span className="text-[11px] text-neutral-300 block">{t(lang, 'flip')}</span>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, rotation: ((c.rotation + 90 + 180) % 360) - 180 }), true)}
+                      className="py-1.5 rounded-md border bg-[#181b23] border-white/[0.08] text-neutral-300 text-[11px] flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>90°</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => patch((c) => ({ ...c, flipH: !c.flipH }), true)}
-                      className={`py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1 cursor-pointer ${
                         selectedClip.flipH
                           ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957]'
                           : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
@@ -311,7 +384,7 @@ export function InspectorPanel({
                     <button
                       type="button"
                       onClick={() => patch((c) => ({ ...c, flipV: !c.flipV }), true)}
-                      className={`py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer ${
+                      className={`py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1 cursor-pointer ${
                         selectedClip.flipV
                           ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957]'
                           : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
@@ -332,7 +405,7 @@ export function InspectorPanel({
                       label={t(lang, 'speed')}
                       value={selectedClip.speed}
                       min={0.25}
-                      max={3}
+                      max={4}
                       step={0.25}
                       unit="x"
                       onChange={(v) => patch((c) => ({ ...c, speed: v }))}
@@ -342,11 +415,23 @@ export function InspectorPanel({
                       label={t(lang, 'volume')}
                       value={Math.round(selectedClip.volume * 100)}
                       min={0}
-                      max={150}
+                      max={200}
                       unit="%"
                       onChange={(v) => patch((c) => ({ ...c, volume: v / 100 }))}
                       onCommit={() => patch((c) => c, true)}
                     />
+                    <button
+                      type="button"
+                      onClick={() => patch((c) => ({ ...c, muted: !c.muted }), true)}
+                      className={`w-full py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer ${
+                        selectedClip.muted
+                          ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                          : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
+                      }`}
+                    >
+                      <VolumeX className="w-3.5 h-3.5" />
+                      <span>{t(lang, 'muteClipAudio')}</span>
+                    </button>
                   </div>
                 )}
               </>
@@ -418,6 +503,39 @@ export function InspectorPanel({
                   onCommit={() => patch((c) => c, true)}
                 />
                 <SliderRow
+                  label={t(lang, 'hue')}
+                  value={selectedClip.adjustments.hue || 0}
+                  min={-180}
+                  max={180}
+                  unit="°"
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, hue: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
+                  label={t(lang, 'vignette')}
+                  value={selectedClip.adjustments.vignette || 0}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, vignette: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
+                  label={t(lang, 'fadeMatte')}
+                  value={selectedClip.adjustments.fade || 0}
+                  min={0}
+                  max={60}
+                  unit="%"
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, fade: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
                   label={t(lang, 'blur')}
                   value={selectedClip.adjustments.blur}
                   min={0}
@@ -445,6 +563,9 @@ export function InspectorPanel({
                       ['zoom-out', t(lang, 'motionZoomOut')],
                       ['pan-left', t(lang, 'motionPanLeft')],
                       ['pan-right', t(lang, 'motionPanRight')],
+                      ['pan-up', t(lang, 'motionPanUp')],
+                      ['pan-down', t(lang, 'motionPanDown')],
+                      ['handheld', t(lang, 'motionHandheld')],
                     ] as [MotionPreset, string][]
                   ).map(([id, label]) => (
                     <button
@@ -467,7 +588,6 @@ export function InspectorPanel({
         </>
       )}
 
-      {/* Text Inspector */}
       {selectedClip.kind === 'text' && selectedClip.text && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
@@ -504,7 +624,7 @@ export function InspectorPanel({
                           ...c,
                           text: {
                             ...c.text,
-                            fontFamily: e.target.value as 'Cairo' | 'IBM Plex Sans Arabic' | 'JetBrains Mono',
+                            fontFamily: e.target.value as TextFontFamily,
                           },
                         }
                       : c,
@@ -513,9 +633,11 @@ export function InspectorPanel({
               }
               className="w-full rounded-md bg-[#181b23] border border-white/10 focus:border-[#f24957] focus:outline-none px-2.5 py-2 text-xs text-white"
             >
-              <option value="Cairo">Cairo (Display)</option>
-              <option value="IBM Plex Sans Arabic">IBM Plex Sans Arabic</option>
-              <option value="JetBrains Mono">JetBrains Mono</option>
+              {TEXT_FONT_OPTIONS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label}
+                </option>
+              ))}
             </select>
           </div>
 
@@ -533,7 +655,7 @@ export function InspectorPanel({
 
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'textColor')}</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {SWATCH_COLORS.map((col) => (
                 <button
                   key={col}
@@ -554,7 +676,7 @@ export function InspectorPanel({
 
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'bgColor')}</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {SWATCH_COLORS.map((col) => (
                 <button
                   key={col}
@@ -612,6 +734,21 @@ export function InspectorPanel({
             onCommit={() => patch((c) => c, true)}
           />
 
+          <button
+            type="button"
+            onClick={() =>
+              patch((c) => (c.text ? { ...c, text: { ...c.text, glow: !c.text.glow } } : c), true)
+            }
+            className={`w-full py-1.5 rounded-md border text-[11px] flex items-center justify-center gap-1.5 cursor-pointer ${
+              selectedClip.text.glow
+                ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
+                : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>{t(lang, 'textGlow')}</span>
+          </button>
+
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'alignment')}</span>
             <div className="grid grid-cols-3 gap-1.5" dir="ltr">
@@ -642,14 +779,18 @@ export function InspectorPanel({
 
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'entranceAnim')}</span>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {(
                 [
                   ['none', t(lang, 'animNone')],
                   ['fade', t(lang, 'animFade')],
                   ['pop', t(lang, 'animPop')],
+                  ['bounce', t(lang, 'animBounce')],
                   ['slide-up', t(lang, 'animSlideUp')],
+                  ['slide-down', t(lang, 'animSlideDown')],
                   ['typewriter', t(lang, 'animTypewriter')],
+                  ['pulse', t(lang, 'animPulse')],
+                  ['glitch', t(lang, 'animGlitch')],
                 ] as [TextAnimation, string][]
               ).map(([anim, label]) => (
                 <button
@@ -658,7 +799,7 @@ export function InspectorPanel({
                   onClick={() =>
                     patch((c) => (c.text ? { ...c, text: { ...c.text, animation: anim } } : c), true)
                   }
-                  className={`py-1.5 px-2 rounded border text-[11px] cursor-pointer ${
+                  className={`py-1.5 px-1.5 rounded border text-[11px] cursor-pointer ${
                     selectedClip.text?.animation === anim
                       ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
                       : 'bg-[#181b23] border-white/[0.07] text-neutral-300'
@@ -682,7 +823,6 @@ export function InspectorPanel({
         </div>
       )}
 
-      {/* Sticker Inspector */}
       {selectedClip.kind === 'sticker' && selectedClip.sticker && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <div className="space-y-1.5">
@@ -707,7 +847,7 @@ export function InspectorPanel({
 
           <div className="space-y-1.5">
             <span className="text-[11px] text-neutral-300 block">{t(lang, 'accentColor')}</span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-wrap">
               {SWATCH_COLORS.map((col) => (
                 <button
                   key={col}
@@ -761,7 +901,6 @@ export function InspectorPanel({
         </div>
       )}
 
-      {/* Audio Inspector */}
       {selectedClip.kind === 'audio' && (
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           <SliderRow

@@ -42,8 +42,8 @@ export function SplashScreen({ lang, onFinish }: SplashScreenProps) {
           className="absolute w-52 h-52 rounded-full bg-[#d92b3a]/18 blur-3xl pointer-events-none splash-glow"
         />
 
-        <div className="relative w-24 h-24 rounded-[26px] bg-gradient-to-br from-[#1d1418] to-[#0f0d12] border border-[#e63946]/35 shadow-2xl flex items-center justify-center splash-icon">
-          <RedFoxLogo className="w-16 h-16" />
+        <div className="relative w-28 h-28 rounded-[30px] bg-gradient-to-br from-[#1b1216] to-[#0e0c11] border border-[#e63946]/40 shadow-2xl flex items-center justify-center p-2 splash-icon">
+          <RedFoxLogo className="w-22 h-22 rounded-full" />
         </div>
 
         <h1 className="mt-5 font-display text-4xl font-extrabold tracking-tight text-white splash-title">
