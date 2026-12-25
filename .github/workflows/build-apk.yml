@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   build-android-apk:
-    name: Build FoxCut Signed APK
+    name: Build FoxCut Signed APK & Lightweight OTA Bundle
     runs-on: ubuntu-latest
 
     steps:
@@ -35,15 +35,17 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Compute dynamic app version
+      - name: Compute dynamic app version & native shell ID
         run: |
           APP_VERSION_CODE=$((GITHUB_RUN_NUMBER + 10))
           APP_VERSION_NAME="2.6.${GITHUB_RUN_NUMBER}"
           RELEASE_TAG="v${APP_VERSION_NAME}"
+          NATIVE_SHELL_ID=$(node -e 'const s = require("fs").readFileSync("scripts/configure-android.mjs","utf8"); const m = s.match(/NATIVE_SHELL_ID\s*=\s*(\d+)/); console.log(m ? m[1] : 1);')
           echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
-          echo "Building FoxCut versionCode=${APP_VERSION_CODE} versionName=${APP_VERSION_NAME}"
+          echo "NATIVE_SHELL_ID=${NATIVE_SHELL_ID}" >> "$GITHUB_ENV"
+          echo "Building FoxCut versionCode=${APP_VERSION_CODE} versionName=${APP_VERSION_NAME} nativeShell=${NATIVE_SHELL_ID}"
 
       - name: Accept Android SDK licenses
         run: |
@@ -63,6 +65,14 @@ jobs:
           VITE_GITHUB_REPO: ${{ github.repository }}
           VITE_GITHUB_BRANCH: ${{ github.ref_name }}
         run: npm run build
+
+      - name: Package lightweight OTA delta bundle (dist only)
+        run: |
+          mkdir -p release-apk
+          (cd dist && zip -rq ../release-apk/foxcut-update-bundle.zip .)
+          OTA_SIZE=$(stat -c%s release-apk/foxcut-update-bundle.zip)
+          echo "OTA_BUNDLE_SIZE=${OTA_SIZE}" >> "$GITHUB_ENV"
+          ls -lh release-apk/foxcut-update-bundle.zip
 
       - name: Install Capacitor Android and native plugins
         run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
@@ -91,7 +101,7 @@ jobs:
             echo "Signing secrets missing; falling back to debug APK."
           fi
 
-      - name: Configure Android permissions, Wake Lock, Updater, and Signing
+      - name: Configure Android permissions, Back button, MediaMuxer, OTA Updater, and Signing
         env:
           APP_VERSION_CODE: ${{ env.APP_VERSION_CODE }}
           APP_VERSION_NAME: ${{ env.APP_VERSION_NAME }}
@@ -152,13 +162,15 @@ jobs:
           path: release-apk/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release with APK
+      - name: Publish GitHub Release with APK and lightweight OTA bundle
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
           gh release delete "${RELEASE_TAG}" --yes 2>/dev/null || true
-          gh release create "${RELEASE_TAG}" "release-apk/${APK_NAME}" \
+          gh release create "${RELEASE_TAG}" \
+            "release-apk/${APK_NAME}" \
+            "release-apk/foxcut-update-bundle.zip" \
             --title "FoxCut ${RELEASE_TAG}" \
             --notes "إصدار جديد من تطبيق FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
 
@@ -167,12 +179,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           export DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+          export OTA_BUNDLE_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/foxcut-update-bundle.zip"
           node -e '
             const fs = require("fs");
             const payload = {
               latest_version_code: Number(process.env.APP_VERSION_CODE),
               latest_version_name: process.env.RELEASE_TAG,
-              changelog: "تحديث جديد لـ FoxCut (" + process.env.RELEASE_TAG + "): تحسين سرعة التصدير، حفظ مباشر في المعرض، وتحديث ذاتي داخل التطبيق.",
+              required_native_shell: Number(process.env.NATIVE_SHELL_ID || 1),
+              ota_bundle_url: process.env.OTA_BUNDLE_URL,
+              ota_bundle_size: Number(process.env.OTA_BUNDLE_SIZE || 0),
+              changelog: "تحديث جديد لـ FoxCut (" + process.env.RELEASE_TAG + "): تحسينات في المونتاج والتصدير، خصوصية المعرض، أزرار الرجوع والخروج، وتحديث خفيف وسريع.",
               download_url: process.env.DOWNLOAD_URL
             };
             const json = JSON.stringify(payload, null, 2) + "\n";

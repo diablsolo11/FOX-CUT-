@@ -1472,7 +1472,6 @@ export default function App() {
         <HomeScreen
           lang={lang}
           projects={savedProjects}
-          uploadedAssets={uploadedAssets}
           showDesktopSwitch={!isSmallViewport}
           closeGalleryRef={homeCloseGalleryRef}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
@@ -1482,10 +1481,10 @@ export default function App() {
           }}
           onCreateNewProject={(ar) => handleCreateBlank(ar)}
           onCreateProjectWithFiles={(files, ar) => void handleCreateProjectWithFiles(files, ar)}
-          onCreateProjectWithAssets={(assets, ar) => handleCreateProjectWithAssets(assets, ar)}
           onOpenProject={(p) => void handleOpenSavedProject(p)}
           onDeleteProject={handleDeleteSavedProject}
           onOpenWhatsNew={() => setShowWhatsNew(true)}
+          onRequestExit={() => setShowExitConfirm(true)}
         />
       ) : useMobileUI ? (
         <MobileStudio

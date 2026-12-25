@@ -132,7 +132,22 @@ function mapSpeechLangToWhisper(speechLang: string): string | undefined {
   return undefined;
 }
 
+let persistenceRequested = false;
+
+function ensurePersistentOfflineStorage() {
+  if (persistenceRequested) return;
+  persistenceRequested = true;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      void navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function markOfflineModelReady(tier: OfflineModelTier) {
+  ensurePersistentOfflineStorage();
   try {
     localStorage.setItem(`${OFFLINE_CACHE_FLAG_PREFIX}${tier}`, '1');
   } catch {
@@ -141,6 +156,7 @@ export function markOfflineModelReady(tier: OfflineModelTier) {
 }
 
 export async function isOfflineSpeechModelCached(tier: OfflineModelTier): Promise<boolean> {
+  ensurePersistentOfflineStorage();
   const modelKey = tier === 'pro' ? 'whisper-small_timestamped' : 'whisper-base_timestamped';
   try {
     if (typeof caches !== 'undefined') {

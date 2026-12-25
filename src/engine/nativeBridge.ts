@@ -51,23 +51,8 @@ interface AndroidMediaSaverBridge {
   abortSave?: (sessionId: string) => void;
 }
 
-interface AndroidGalleryBridge {
-  hasPermission?: () => boolean;
-  requestPermission?: () => void;
-  listMedia?: (mediaType: 'video' | 'image', limit: number) => string;
-  beginRead?: (uriStr: string) => string;
-  readChunk?: (sessionId: string) => string;
-  endRead?: (sessionId: string) => void;
-}
-
-export interface NativeGalleryItem {
-  id: string;
-  uri: string;
-  name: string;
-  mimeType: string;
-  durationSec: number;
-  size: number;
-  thumbnail: string;
+interface AndroidAppControlBridge {
+  exitApp?: () => void;
 }
 
 interface WakeLockSentinelLike {
@@ -91,8 +76,8 @@ function getAndroidMediaSaver(): AndroidMediaSaverBridge | undefined {
   return (window as unknown as { AndroidMediaSaver?: AndroidMediaSaverBridge }).AndroidMediaSaver;
 }
 
-function getAndroidGallery(): AndroidGalleryBridge | undefined {
-  return (window as unknown as { AndroidGallery?: AndroidGalleryBridge }).AndroidGallery;
+function getAndroidAppControl(): AndroidAppControlBridge | undefined {
+  return (window as unknown as { AndroidAppControl?: AndroidAppControlBridge }).AndroidAppControl;
 }
 
 export function isNativeAndroidApp(): boolean {
@@ -127,6 +112,11 @@ export function exitNativeApp(): void {
   exitingApp = true;
   void setScreenKeepAwake(false);
   try {
+    const appCtrl = getAndroidAppControl();
+    if (appCtrl?.exitApp) {
+      appCtrl.exitApp();
+      return;
+    }
     const appPlugin = getCapacitor()?.Plugins?.App;
     if (appPlugin?.exitApp) {
       void appPlugin.exitApp();
@@ -137,7 +127,6 @@ export function exitNativeApp(): void {
       navApp.exitApp();
       return;
     }
-    // Unwind sentinel history guard so Android BridgeActivity finishes the activity cleanly
     if (window.history.length > 1) {
       window.history.go(-window.history.length);
     }
@@ -162,6 +151,15 @@ export function registerBackNavigationListener(onBack: () => void): () => void {
     lastHandledMs = now;
     onBack();
   };
+
+  // 0. Native MainActivity OnBackPressedCallback bridge (100% reliable on Android 7–15 + gestures!)
+  const win = window as unknown as { __foxcutNativeBack?: () => void };
+  win.__foxcutNativeBack = invokeOnce;
+  cleanups.push(() => {
+    if (win.__foxcutNativeBack === invokeOnce) {
+      delete win.__foxcutNativeBack;
+    }
+  });
 
   // 1. Native Capacitor App plugin backButton event (Android APK when available)
   try {
@@ -489,79 +487,4 @@ export async function saveVideoToPhone(
   onSaveProgress?.(100);
 
   return { method: 'browser-download' };
-}
-
-export function hasNativeGalleryBridge(): boolean {
-  const g = getAndroidGallery();
-  return Boolean(g?.listMedia && g?.beginRead && g?.readChunk);
-}
-
-export function hasNativeGalleryPermission(): boolean {
-  try {
-    return Boolean(getAndroidGallery()?.hasPermission?.());
-  } catch {
-    return false;
-  }
-}
-
-export function requestNativeGalleryPermission(): void {
-  try {
-    getAndroidGallery()?.requestPermission?.();
-  } catch {
-    // ignore
-  }
-}
-
-export function listNativeGalleryMedia(
-  mediaType: 'video' | 'image',
-  limit = 48
-): NativeGalleryItem[] {
-  try {
-    const raw = getAndroidGallery()?.listMedia?.(mediaType, limit);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as NativeGalleryItem[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function base64ToUint8Array(b64: string): Uint8Array {
-  const binary = atob(b64);
-  const len = binary.length;
-  const bytes = new Uint8Array(len);
-  for (let i = 0; i < len; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-
-export async function loadNativeGalleryFile(item: NativeGalleryItem): Promise<File | null> {
-  const gallery = getAndroidGallery();
-  if (!gallery?.beginRead || !gallery?.readChunk) return null;
-  let sessionId = '';
-  try {
-    sessionId = gallery.beginRead(item.uri);
-    if (!sessionId) return null;
-    const parts: BlobPart[] = [];
-    while (true) {
-      const b64 = gallery.readChunk(sessionId);
-      if (!b64) break;
-      parts.push(base64ToUint8Array(b64) as unknown as BlobPart);
-      await yieldToMainThread();
-    }
-    gallery.endRead?.(sessionId);
-    sessionId = '';
-    if (parts.length === 0) return null;
-    return new File(parts, item.name, { type: item.mimeType || 'application/octet-stream' });
-  } catch {
-    if (sessionId) {
-      try {
-        gallery.endRead?.(sessionId);
-      } catch {
-        // ignore
-      }
-    }
-    return null;
-  }
 }

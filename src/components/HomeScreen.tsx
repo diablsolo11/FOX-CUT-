@@ -2,50 +2,47 @@ import { useEffect, useState } from 'react';
 import {
   Clock,
   Film,
+  LogOut,
   Monitor,
   Play,
-  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { ASPECT_RATIO_OPTIONS } from '../data/presets';
 import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
-import { AspectRatio, EditorProject, Language, MediaAsset } from '../types/editor';
-import { triggerManualUpdateCheck } from './AppUpdaterModal';
+import { AspectRatio, EditorProject, Language } from '../types/editor';
 import { GalleryPickerModal } from './GalleryPickerModal';
 import { RedFoxLogo } from './RedFoxLogo';
 
 interface HomeScreenProps {
   lang: Language;
   projects: EditorProject[];
-  uploadedAssets: MediaAsset[];
   showDesktopSwitch: boolean;
   closeGalleryRef?: { current: (() => boolean) | null };
   onToggleLang: () => void;
   onSwitchToDesktop: () => void;
   onCreateNewProject: (aspectRatio: AspectRatio) => void;
   onCreateProjectWithFiles: (files: FileList | File[] | null, aspectRatio: AspectRatio) => void;
-  onCreateProjectWithAssets: (assets: MediaAsset[], aspectRatio: AspectRatio) => void;
   onOpenProject: (project: EditorProject) => void;
   onDeleteProject: (id: string) => void;
   onOpenWhatsNew: () => void;
+  onRequestExit: () => void;
 }
 
 export function HomeScreen({
   lang,
   projects,
-  uploadedAssets,
   showDesktopSwitch,
   closeGalleryRef,
   onToggleLang,
   onSwitchToDesktop,
   onCreateNewProject,
   onCreateProjectWithFiles,
-  onCreateProjectWithAssets,
   onOpenProject,
   onDeleteProject,
   onOpenWhatsNew,
+  onRequestExit,
 }: HomeScreenProps) {
   const [selectedRatio, setSelectedRatio] = useState<AspectRatio>('9:16');
   const [showGalleryPicker, setShowGalleryPicker] = useState(false);
@@ -66,7 +63,7 @@ export function HomeScreen({
 
   return (
     <div className="h-[100dvh] w-full bg-[#0b0a0d] text-white flex flex-col overflow-hidden select-none">
-      {/* Top App Bar (compact, safe-area aware) */}
+      {/* Top App Bar (compact, safe-area aware — no manual update button; Exit button opens Exit Confirmation) */}
       <header className="shrink-0 pt-safe bg-[#121015]/95 backdrop-blur-md border-b border-white/[0.08]">
         <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2.5 shrink-0">
@@ -77,15 +74,6 @@ export function HomeScreen({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={triggerManualUpdateCheck}
-              title={lang === 'ar' ? 'فحص التحديثات' : 'Check Updates'}
-              className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-bold text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <RefreshCw className="w-3.5 h-3.5 text-[#f24957]" />
-              <span>{lang === 'ar' ? 'تحديث' : 'Update'}</span>
-            </button>
             <button
               type="button"
               onClick={onOpenWhatsNew}
@@ -107,9 +95,18 @@ export function HomeScreen({
             <button
               type="button"
               onClick={onToggleLang}
-              className="min-h-[38px] min-w-[42px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
+              className="min-h-[38px] min-w-[40px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
             >
               {lang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+            <button
+              type="button"
+              onClick={onRequestExit}
+              title={lang === 'ar' ? 'خروج' : 'Exit'}
+              aria-label={lang === 'ar' ? 'خروج' : 'Exit'}
+              className="min-h-[38px] w-[38px] rounded-xl bg-white/[0.06] hover:bg-rose-500/20 text-neutral-300 hover:text-rose-300 inline-flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </div>
@@ -118,7 +115,7 @@ export function HomeScreen({
       {/* Main Scrollable Home Content */}
       <main className="flex-1 overflow-y-auto px-4 py-5 pb-safe">
         <div className="max-w-5xl mx-auto space-y-6">
-          {/* Clean Primary "New Project" Hero Card — No '+' icon, no separate Video/Photo buttons */}
+          {/* Clean Primary "New Project" Hero Card */}
           <section className="rounded-3xl bg-gradient-to-br from-[#d92b3a] via-[#b8202e] to-[#7f1420] p-5 sm:p-6 shadow-xl relative overflow-hidden">
             <div className="relative z-10 flex flex-col gap-5">
               <div>
@@ -151,7 +148,7 @@ export function HomeScreen({
                 ))}
               </div>
 
-              {/* Single direct CTA: Opens the 2-tab Phone Gallery (Videos | Photos) immediately */}
+              {/* Single direct CTA: Opens the clean private 2-tab Phone Gallery (Videos | Photos) */}
               <button
                 type="button"
                 onClick={() => setShowGalleryPicker(true)}
@@ -255,14 +252,12 @@ export function HomeScreen({
         </div>
       </main>
 
-      {/* Two-Tab Phone Gallery Modal opened directly when tapping "Start New Project" */}
+      {/* Clean Privacy-First Two-Tab Phone Gallery Modal */}
       <GalleryPickerModal
         open={showGalleryPicker}
         lang={lang}
-        uploadedAssets={uploadedAssets}
         onClose={() => setShowGalleryPicker(false)}
         onSelectFiles={(files) => onCreateProjectWithFiles(files, selectedRatio)}
-        onSelectAssets={(assets) => onCreateProjectWithAssets(assets, selectedRatio)}
         onStartBlank={() => onCreateNewProject(selectedRatio)}
       />
     </div>
