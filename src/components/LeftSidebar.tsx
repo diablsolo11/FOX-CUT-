@@ -43,6 +43,7 @@ interface LeftSidebarProps {
   activeTab: SidebarTab;
   onChangeTab: (tab: SidebarTab) => void;
   uploadedAssets: MediaAsset[];
+  projectClips: TimelineClip[];
   selectedClip: TimelineClip | null;
   onImportFiles: (files: FileList | null, autoAddToTimeline?: boolean, targetTrack?: 'video' | 'pip') => void;
   onAddRecordedAudio: (blob: Blob) => void;
@@ -61,6 +62,7 @@ export function LeftSidebar({
   activeTab,
   onChangeTab,
   uploadedAssets,
+  projectClips,
   selectedClip,
   onImportFiles,
   onAddRecordedAudio,
@@ -581,7 +583,12 @@ export function LeftSidebar({
         )}
 
         {activeTab === 'captions' && (
-          <AutoCaptionsPanel lang={lang} onAddCaptions={onAddCaptions} />
+          <AutoCaptionsPanel
+            lang={lang}
+            clips={projectClips}
+            selectedClip={selectedClip}
+            onAddCaptions={onAddCaptions}
+          />
         )}
 
         {activeTab === 'filters' && (

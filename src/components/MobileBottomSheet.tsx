@@ -667,6 +667,8 @@ export function MobileBottomSheet({
           {sheet === 'captions' && (
             <AutoCaptionsPanel
               lang={lang}
+              clips={project.clips}
+              selectedClip={selectedClip}
               compact
               onAddCaptions={(segments, style) => {
                 onAddCaptions(segments, style);

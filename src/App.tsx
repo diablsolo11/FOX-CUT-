@@ -692,14 +692,14 @@ export default function App() {
     [currentTime, lang, commitProject]
   );
 
-  // Add Arabic / English Speech-to-Text Auto Captions sequence at playhead
+  // Add Arabic / English / French Speech-to-Text Auto Captions sequence (synced to video timestamps or playhead)
   const handleAddCaptions = useCallback(
     (segments: CaptionSegment[], style: CaptionStyleId) => {
       if (segments.length === 0) return;
       let cursor = Number(currentTime.toFixed(2));
       const newClips: TimelineClip[] = segments.map((seg, idx) => {
-        const start = cursor;
-        cursor = Number((cursor + seg.duration + 0.08).toFixed(2));
+        const start = seg.start !== undefined ? Number(Math.max(0, seg.start).toFixed(2)) : cursor;
+        cursor = Number((start + seg.duration + 0.08).toFixed(2));
         const textStyle =
           style === 'reels'
             ? {
@@ -1265,6 +1265,7 @@ export default function App() {
               activeTab={activeTab}
               onChangeTab={setActiveTab}
               uploadedAssets={uploadedAssets}
+              projectClips={project.clips}
               selectedClip={selectedClip}
               onImportFiles={(files, autoAdd, target) => void handleImportFiles(files, autoAdd, target)}
               onAddRecordedAudio={(blob) => void handleAddRecordedAudio(blob)}
