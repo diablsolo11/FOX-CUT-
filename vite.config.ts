@@ -33,6 +33,9 @@ export default defineConfig(() => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
+    worker: {
+      format: 'es' as const,
+    },
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {

@@ -14,8 +14,10 @@ import {
   Upload,
 } from 'lucide-react';
 import { formatShortTime } from '../engine/mediaUtils';
+import { LocalTranscribeProgress, transcribeAudioOnDevice } from '../engine/localTranscriber';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import {
+  ExtractedVideoAudio,
   alignTranscriptToSpeechRegions,
   encodePcmToAudioPayload,
   extractAudioFromBlob,
@@ -51,6 +53,16 @@ const SPEECH_LANGS = [
   { code: 'en-US', labelAr: 'English (US)', labelEn: 'English (US)' },
   { code: 'fr-FR', labelAr: 'Français', labelEn: 'Français' },
 ];
+
+function isRunningInsideCapacitorApk(): boolean {
+  if (typeof window === 'undefined') return false;
+  const cap = (window as unknown as {
+    Capacitor?: { isNativePlatform?: () => boolean };
+  }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  const proto = window.location.protocol;
+  return proto === 'capacitor:' || proto === 'file:';
+}
 
 function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): CaptionSegment[] {
   const cleaned = rawText.replace(/\s+/g, ' ').trim();
@@ -123,6 +135,7 @@ export function AutoCaptionsPanel({
   // Shared transcription state
   const [targetClipId, setTargetClipId] = useState<string>('');
   const [phase, setPhase] = useState<'idle' | 'extracting' | 'transcribing'>('idle');
+  const [localProgress, setLocalProgress] = useState<LocalTranscribeProgress | null>(null);
   const [captionSegments, setCaptionSegments] = useState<CaptionSegment[]>([]);
   const [manualText, setManualText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -194,53 +207,85 @@ export function AutoCaptionsPanel({
   }, []);
 
   const runServerTranscription = async (
-    audioBase64: string,
-    mimeType: string,
-    durationSec: number,
-    speechRegions: { start: number; end: number }[],
+    extracted: ExtractedVideoAudio,
     timelineOffsetStart: number,
     voiceBlobToAttach?: Blob | null
   ) => {
     setPhase('transcribing');
-    const resp = await fetch('/api/transcribe-video', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        audioBase64,
-        mimeType,
-        language: speechLang,
-        durationSec,
-      }),
-    });
-
-    const data = (await resp.json().catch(() => ({}))) as {
-      transcript?: string;
-      segments?: { start: number; end: number; text: string }[];
-      error?: string;
-    };
-
-    if (!resp.ok) {
-      throw new Error(data.error || 'TRANSCRIBE_API_ERROR');
-    }
+    setLocalProgress(null);
 
     let finalSegments: CaptionSegment[] = [];
-    if (Array.isArray(data.segments) && data.segments.length > 0) {
-      finalSegments = data.segments
-        .filter((s) => s.text && s.text.trim())
-        .map((s) => ({
-          text: s.text.trim(),
-          start: Number((timelineOffsetStart + Math.max(0, s.start)).toFixed(2)),
-          duration: Number(Math.max(0.65, Math.min(5.5, s.end - s.start)).toFixed(2)),
-        }));
-    } else if (data.transcript && data.transcript.trim()) {
-      finalSegments = alignTranscriptToSpeechRegions(
-        data.transcript,
-        speechRegions,
-        durationSec,
-        timelineOffsetStart,
-        4
-      );
+    let usedServerJson = false;
+
+    // Step 1: Try cloud backend when running on a hosted web server (never inside standalone Android APK)
+    if (!isRunningInsideCapacitorApk()) {
+      try {
+        const resp = await fetch('/api/transcribe-video', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: extracted.audioBase64,
+            mimeType: extracted.mimeType,
+            language: speechLang,
+            durationSec: extracted.durationSec,
+          }),
+        });
+
+        const contentType = resp.headers.get('content-type') || '';
+        if (resp.ok && contentType.includes('application/json')) {
+          usedServerJson = true;
+          const data = (await resp.json()) as {
+            transcript?: string;
+            segments?: { start: number; end: number; text: string }[];
+          };
+          if (Array.isArray(data.segments) && data.segments.length > 0) {
+            finalSegments = data.segments
+              .filter((s) => s.text && s.text.trim())
+              .map((s) => ({
+                text: s.text.trim(),
+                start: Number((timelineOffsetStart + Math.max(0, s.start)).toFixed(2)),
+                duration: Number(Math.max(0.65, Math.min(5.5, s.end - s.start)).toFixed(2)),
+              }));
+          } else if (data.transcript && data.transcript.trim()) {
+            finalSegments = alignTranscriptToSpeechRegions(
+              data.transcript,
+              extracted.speechRegions,
+              extracted.durationSec,
+              timelineOffsetStart,
+              4
+            );
+          }
+        }
+      } catch {
+        usedServerJson = false;
+      }
     }
+
+    // Step 2: On-Device Whisper AI (primary engine inside standalone Android APK, and automatic fallback on web!)
+    if (finalSegments.length === 0 && extracted.pcm16k && extracted.pcm16k.length > 0) {
+      const localRes = await transcribeAudioOnDevice(
+        extracted.pcm16k,
+        extracted.durationSec,
+        speechLang,
+        timelineOffsetStart,
+        (prog) => setLocalProgress(prog)
+      );
+      if (localRes.segments.length > 0) {
+        finalSegments = localRes.segments;
+      } else if (localRes.transcript && localRes.transcript.trim()) {
+        finalSegments = alignTranscriptToSpeechRegions(
+          localRes.transcript,
+          extracted.speechRegions,
+          extracted.durationSec,
+          timelineOffsetStart,
+          4
+        );
+      }
+    } else if (!usedServerJson && finalSegments.length === 0) {
+      throw new Error('TRANSCRIBE_API_ERROR');
+    }
+
+    setLocalProgress(null);
 
     if (finalSegments.length === 0) {
       setErrorMsg(t(lang, 'captionsNoSpeechFound'));
@@ -267,6 +312,7 @@ export function AutoCaptionsPanel({
 
     setErrorMsg('');
     setStatusMsg('');
+    setLocalProgress(null);
     setPhase('extracting');
 
     try {
@@ -276,13 +322,7 @@ export function AutoCaptionsPanel({
         speed: clip.speed,
       });
 
-      await runServerTranscription(
-        extracted.audioBase64,
-        extracted.mimeType,
-        extracted.durationSec,
-        extracted.speechRegions,
-        clip.start
-      );
+      await runServerTranscription(extracted, clip.start);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'NO_AUDIO_TRACK') {
@@ -294,6 +334,7 @@ export function AutoCaptionsPanel({
       }
     } finally {
       setPhase('idle');
+      setLocalProgress(null);
     }
   };
 
@@ -301,17 +342,12 @@ export function AutoCaptionsPanel({
     if (!file) return;
     setErrorMsg('');
     setStatusMsg('');
+    setLocalProgress(null);
     setPhase('extracting');
 
     try {
       const extracted = await extractAudioFromFile(file);
-      await runServerTranscription(
-        extracted.audioBase64,
-        extracted.mimeType,
-        extracted.durationSec,
-        extracted.speechRegions,
-        0
-      );
+      await runServerTranscription(extracted, 0);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'NO_AUDIO_TRACK') {
@@ -323,6 +359,7 @@ export function AutoCaptionsPanel({
       }
     } finally {
       setPhase('idle');
+      setLocalProgress(null);
     }
   };
 
@@ -495,14 +532,7 @@ export function AutoCaptionsPanel({
         setPendingVoiceBlob(recordedBlob);
       }
 
-      await runServerTranscription(
-        extracted.audioBase64,
-        extracted.mimeType,
-        extracted.durationSec,
-        extracted.speechRegions,
-        anchorTime,
-        recordedBlob
-      );
+      await runServerTranscription(extracted, anchorTime, recordedBlob);
     } catch (err) {
       const code = err instanceof Error ? err.message : '';
       if (code === 'SILENT_AUDIO') {
@@ -512,6 +542,7 @@ export function AutoCaptionsPanel({
       }
     } finally {
       setPhase('idle');
+      setLocalProgress(null);
     }
   };
 
@@ -852,6 +883,34 @@ export function AutoCaptionsPanel({
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* On-Device AI Download / Processing Progress Bar (for standalone Android APK & offline mode) */}
+      {isBusy && localProgress && (
+        <div className="rounded-xl bg-[#151821] border border-[#f24957]/30 px-3 py-2.5 space-y-1.5">
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="text-neutral-200 font-medium truncate">
+              {localProgress.stage === 'transcribing'
+                ? t(lang, 'captionsLocalTranscribing')
+                : t(lang, 'captionsDownloadingEngine')}
+            </span>
+            <span dir="ltr" className="font-mono-tabular text-[#f24957] font-bold shrink-0">
+              {localProgress.stage === 'transcribing' ? '...' : `${localProgress.progress}%`}
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+            <div
+              className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] to-[#ff6b78] transition-all duration-200 ${
+                localProgress.stage === 'transcribing' ? 'animate-pulse w-full' : ''
+              }`}
+              style={
+                localProgress.stage === 'transcribing'
+                  ? undefined
+                  : { width: `${Math.max(8, localProgress.progress)}%` }
+              }
+            />
           </div>
         </div>
       )}

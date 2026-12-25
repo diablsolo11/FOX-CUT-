@@ -8,6 +8,7 @@ export interface ExtractedVideoAudio {
   mimeType: string;
   durationSec: number;
   speechRegions: SpeechRegion[];
+  pcm16k?: Float32Array;
 }
 
 export interface TimedCaptionChunk {
@@ -240,8 +241,8 @@ async function decodeAndPrepareAudio(
   const timelineDur = Math.min(MAX_TRANSCRIBE_SECONDS, Math.max(0.25, requestedTimelineDur));
   const srcSliceDur = Math.min(availableSrcDur, timelineDur * speed);
 
-  // Use 16kHz for <= 90s clips, 12kHz for longer clips (still full speech clarity, 25% smaller)
-  const targetSampleRate = timelineDur > 90 ? 12000 : 16000;
+  // Always resample to 16kHz mono (native rate for both on-device Whisper AI & server ASR)
+  const targetSampleRate = 16000;
 
   // Phase-safe mono downmix into a fresh 1-channel buffer before resampling
   // Use offline.createBuffer (works on all iOS Safari & Android WebViews, unlike new AudioBuffer)
@@ -317,6 +318,7 @@ async function decodeAndPrepareAudio(
     mimeType: 'audio/wav',
     durationSec: Number(timelineDur.toFixed(2)),
     speechRegions,
+    pcm16k: normalized,
   };
 }
 
@@ -391,6 +393,7 @@ export function encodePcmToAudioPayload(
     mimeType: 'audio/wav',
     durationSec: Number(durationSec.toFixed(2)),
     speechRegions,
+    pcm16k: normalized,
   };
 }
 
