@@ -5,6 +5,7 @@ import {
   EditorProject,
   FilterPreset,
   Language,
+  MaskShape,
   MediaAsset,
   StickerCategory,
   StickerType,
@@ -786,6 +787,54 @@ export const STICKER_PRESETS: {
   { type: 'new-tag', category: 'fx', nameAr: 'ختم مميز', nameEn: 'Starburst', defaultLabelAr: '', defaultLabelEn: '', accentColor: '#10b981' },
 ];
 
+export interface VideoEffectPreset {
+  id: string;
+  category: 'video' | 'body' | 'ai';
+  nameAr: string;
+  nameEn: string;
+  previewGradient: string;
+}
+
+export const VIDEO_EFFECT_PRESETS: VideoEffectPreset[] = [
+  { id: 'none', category: 'video', nameAr: 'بدون مؤثر', nameEn: 'None', previewGradient: 'linear-gradient(135deg, #1f2430, #111318)' },
+  { id: 'cinema-bars', category: 'video', nameAr: 'أشرطة سينما 2.35', nameEn: 'Cinema Bars', previewGradient: 'linear-gradient(180deg, #000 18%, #334155 50%, #000 82%)' },
+  { id: 'vhs', category: 'video', nameAr: 'شريط VHS قديم', nameEn: 'VHS Retro', previewGradient: 'linear-gradient(135deg, #06b6d4 0%, #db2777 100%)' },
+  { id: 'glitch', category: 'video', nameAr: 'تشويش RGB غليتش', nameEn: 'RGB Glitch', previewGradient: 'linear-gradient(135deg, #ef4444 0%, #22d3ee 100%)' },
+  { id: 'flash', category: 'video', nameAr: 'وميض فلاش', nameEn: 'Strobe Flash', previewGradient: 'linear-gradient(135deg, #f8fafc 0%, #475569 100%)' },
+  { id: 'zoom-pulse', category: 'body', nameAr: 'نبضة إيقاع زوم', nameEn: 'Beat Zoom Pulse', previewGradient: 'linear-gradient(135deg, #f97316 0%, #7c2d12 100%)' },
+  { id: 'shake', category: 'body', nameAr: 'اهتزاز أكشن', nameEn: 'Action Shake', previewGradient: 'linear-gradient(135deg, #e11d48 0%, #1e1b4b 100%)' },
+  { id: 'vignette-dark', category: 'video', nameAr: 'إطار سينما مظلم', nameEn: 'Dark Vignette', previewGradient: 'radial-gradient(circle, #475569 25%, #020617 90%)' },
+  { id: 'noir-grain', category: 'ai', nameAr: 'نوار فيلم محبب', nameEn: 'Noir Film Grain', previewGradient: 'linear-gradient(135deg, #64748b 0%, #09090b 100%)' },
+  { id: 'neon-glow', category: 'ai', nameAr: 'هالة نيون متوهجة', nameEn: 'Neon Edge Glow', previewGradient: 'linear-gradient(135deg, #a855f7 0%, #06b6d4 100%)' },
+  { id: 'mirror-split', category: 'body', nameAr: 'انقسام مرآة', nameEn: 'Mirror Split', previewGradient: 'linear-gradient(90deg, #3b82f6 0%, #1d4ed8 50%, #3b82f6 100%)' },
+  { id: 'warm-halation', category: 'ai', nameAr: 'توهج سينما دافئ', nameEn: 'Warm Halation', previewGradient: 'linear-gradient(135deg, #fb923c 0%, #be123c 100%)' },
+  { id: 'soft-focus', category: 'body', nameAr: 'تركيز حالم ناعم', nameEn: 'Dreamy Soft Focus', previewGradient: 'linear-gradient(135deg, #f472b6 0%, #312e81 100%)' },
+];
+
+export const MASK_PRESETS: { id: MaskShape; nameAr: string; nameEn: string }[] = [
+  { id: 'none', nameAr: 'بدون قناع', nameEn: 'None' },
+  { id: 'cinema', nameAr: 'شريط سينما', nameEn: 'Filmstrip' },
+  { id: 'circle', nameAr: 'دائرة', nameEn: 'Circle' },
+  { id: 'rect', nameAr: 'مستطيل ناعم', nameEn: 'Rectangle' },
+  { id: 'split-h', nameAr: 'نصف أفقي', nameEn: 'Horizontal Split' },
+  { id: 'split-v', nameAr: 'نصف عمودي', nameEn: 'Vertical Split' },
+  { id: 'heart', nameAr: 'قلب', nameEn: 'Heart' },
+  { id: 'star', nameAr: 'نجمة', nameEn: 'Star' },
+];
+
+export const BG_SWATCH_COLORS = [
+  '#000000',
+  '#14151a',
+  '#1e293b',
+  '#ffffff',
+  '#d92b3a',
+  '#0ea5e9',
+  '#f59e0b',
+  '#10b981',
+  '#7c3aed',
+  '#f43f5e',
+];
+
 export function createBaseClip(
   partial: Partial<TimelineClip> & Pick<TimelineClip, 'id' | 'track' | 'kind' | 'name' | 'start' | 'duration'>
 ): TimelineClip {
@@ -806,14 +855,21 @@ export function createBaseClip(
     flipH: false,
     flipV: false,
     opacity: 1,
-    fitMode: 'cover',
-    canvasBg: 'blur',
+    fitMode: 'contain',
+    canvasBg: 'black',
     borderRadius: 0,
     filterId: 'none',
     adjustments: { ...DEFAULT_ADJUSTMENTS },
     transitionIn: 'none',
     transitionDuration: 0.65,
     motion: 'none',
+    effectId: 'none',
+    effectIntensity: 75,
+    retouch: 0,
+    motionBlur: 0,
+    videoQualityHd: false,
+    stabilize: false,
+    reversed: false,
     ...partial,
   };
 }

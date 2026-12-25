@@ -257,8 +257,17 @@ export function ExportModal({
               if (!isActive) continue;
 
               activeSrcs.add(src);
-              const targetVideoTime = (c.trimStart || 0) + (clamped - c.start) * c.speed;
-              const maxDur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : targetVideoTime + 0.1;
+              const maxDur =
+                Number.isFinite(v.duration) && v.duration > 0
+                  ? v.duration
+                  : (c.trimStart || 0) + c.duration * c.speed + 0.1;
+              const elapsedMedia = (clamped - c.start) * c.speed;
+              const targetVideoTime = c.reversed
+                ? Math.max(
+                    c.trimStart || 0,
+                    Math.min(maxDur - 0.03, (c.trimStart || 0) + c.duration * c.speed) - elapsedMedia
+                  )
+                : (c.trimStart || 0) + elapsedMedia;
               const bounded = Math.max(0, Math.min(maxDur - 0.02, targetVideoTime));
               const isClipMuted = c.muted || Boolean(project.tracks[c.track]?.muted);
 
@@ -271,7 +280,14 @@ export function ExportModal({
                 v.playbackRate = targetRate;
               }
 
-              if (v.paused && !playPending.has(v)) {
+              if (c.reversed) {
+                if (!v.paused) v.pause();
+                const prevSeek = lastSeekMs.get(v) || 0;
+                if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.04 && now - prevSeek > 55) {
+                  v.currentTime = bounded;
+                  lastSeekMs.set(v, now);
+                }
+              } else if (v.paused && !playPending.has(v)) {
                 if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.14) {
                   v.currentTime = bounded;
                   lastSeekMs.set(v, now);

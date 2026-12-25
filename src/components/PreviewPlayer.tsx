@@ -186,7 +186,17 @@ export function PreviewPlayer({
       }
     }
 
-    const hit = findHitOverlay(normX, normY);
+    const activeMainVideo =
+      project.clips.find(
+        (c) =>
+          c.track === 'video' &&
+          !project.tracks.video.hidden &&
+          !project.tracks.video.locked &&
+          currentTime >= c.start &&
+          currentTime < c.start + c.duration
+      ) || null;
+
+    const hit = findHitOverlay(normX, normY) || activeMainVideo;
     if (hit) {
       onSelectClip(hit.id);
       canvas.setPointerCapture(e.pointerId);

@@ -393,7 +393,15 @@ export function InspectorPanel({
                           flipH: false,
                           flipV: false,
                           opacity: 1,
-                          fitMode: 'cover',
+                          fitMode: 'contain',
+                          canvasBg: 'black',
+                          effectId: 'none',
+                          retouch: 0,
+                          motionBlur: 0,
+                          videoQualityHd: false,
+                          stabilize: false,
+                          reversed: false,
+                          mask: { shape: 'none', scale: 0.85 },
                         }),
                         true
                       )
@@ -413,7 +421,7 @@ export function InspectorPanel({
                       type="button"
                       onClick={() => patch((c) => ({ ...c, fitMode: 'cover' }), true)}
                       className={`py-1.5 rounded-md border text-[11px] cursor-pointer ${
-                        (selectedClip.fitMode || 'cover') === 'cover'
+                        (selectedClip.fitMode || 'contain') === 'cover'
                           ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
                           : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
                       }`}
@@ -424,7 +432,7 @@ export function InspectorPanel({
                       type="button"
                       onClick={() => patch((c) => ({ ...c, fitMode: 'contain' }), true)}
                       className={`py-1.5 rounded-md border text-[11px] cursor-pointer ${
-                        selectedClip.fitMode === 'contain'
+                        (selectedClip.fitMode || 'contain') === 'contain'
                           ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957] font-semibold'
                           : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
                       }`}
@@ -434,7 +442,7 @@ export function InspectorPanel({
                   </div>
                 </div>
 
-                {selectedClip.fitMode === 'contain' && (
+                {(selectedClip.fitMode || 'contain') === 'contain' && (
                   <div className="space-y-1.5">
                     <span className="text-[11px] text-neutral-300 block">{t(lang, 'canvasBgLabel')}</span>
                     <div className="grid grid-cols-4 gap-1">
@@ -451,7 +459,7 @@ export function InspectorPanel({
                           type="button"
                           onClick={() => patch((c) => ({ ...c, canvasBg: bg }), true)}
                           className={`py-1.5 rounded border text-[10px] cursor-pointer ${
-                            (selectedClip.canvasBg || 'blur') === bg
+                            (selectedClip.canvasBg || 'black') === bg
                               ? 'bg-[#f24957]/15 border-[#f24957] text-[#f24957]'
                               : 'bg-[#181b23] border-white/[0.08] text-neutral-300'
                           }`}

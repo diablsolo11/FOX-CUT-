@@ -1,33 +1,55 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowRightLeft,
+  Activity,
+  AudioWaveform,
+  Brush,
   Captions,
+  Check,
   ChevronRight,
   Copy,
+  Crop,
   Download,
-  FolderOpen,
+  Droplets,
+  Film,
+  Flame,
+  Gauge,
+  Image as ImageIcon,
+  Layers,
   Maximize2,
+  Mic,
   Monitor,
+  Move,
   Music,
   Palette,
   Pause,
   Play,
   Ratio,
   Redo2,
+  RefreshCw,
+  RotateCcw,
   Scissors,
+  ShieldCheck,
   SlidersHorizontal,
+  Snowflake,
   Sparkles,
+  Square,
   Trash2,
   Type,
   Undo2,
+  UserCheck,
   Volume2,
   VolumeX,
+  Wand2,
+  X,
 } from 'lucide-react';
+import { BG_SWATCH_COLORS } from '../data/presets';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
+  CanvasBgMode,
+  DrawStroke,
   EditorProject,
   Language,
   MediaAsset,
@@ -37,7 +59,7 @@ import {
   TransitionType,
 } from '../types/editor';
 import { CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
-import { MobileBottomSheet, MobileSheetType } from './MobileBottomSheet';
+import { EffectsCategoryTab, MobileBottomSheet, MobileSheetType } from './MobileBottomSheet';
 import { MobileTimeline } from './MobileTimeline';
 import { RedFoxLogo } from './RedFoxLogo';
 
@@ -66,6 +88,8 @@ interface MobileStudioProps {
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onToggleMute: () => void;
+  onToggleMuteVideoTrack: () => void;
+  onCaptureCover: () => string | null;
   onToggleSnap: () => void;
   onChangeZoom: (zoom: number) => void;
   onAlignClips: () => void;
@@ -81,12 +105,19 @@ interface MobileStudioProps {
     targetTrack?: 'video' | 'pip',
     targetLane?: number
   ) => void;
+  onReplaceClipWithFiles: (files: FileList | null) => void;
+  onReplaceClipWithAsset: (asset: MediaAsset) => void;
+  onToggleSelectedOverlay: () => 'video' | 'pip' | null;
+  onExtractAudioFromActive: () => boolean;
+  onFreezeFrameAtPlayhead: () => boolean;
+  onSaveDrawStrokes: (strokes: DrawStroke[]) => void;
   onAddRecordedAudio: (blob: Blob, targetLane?: number) => void;
+  onAddTtsAudio: (text: string, speechLang: 'ar' | 'en' | 'fr') => void;
   onAddMediaToTimeline: (asset: MediaAsset, targetLane?: number) => void;
   onAddMediaAsPip: (asset: MediaAsset, targetLane?: number) => void;
   onAddTrackLane: (track: 'pip' | 'audio') => void;
   onRemoveTrackLane: (track: 'pip' | 'audio', laneIndex: number) => void;
-  onAddTextPreset: (templateId: string) => void;
+  onAddTextPreset: (templateId: string, customContent?: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
   onApplyFilter: (filterId: string) => void;
@@ -100,8 +131,15 @@ interface MobileStudioProps {
     patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
     commit?: boolean
   ) => void;
+  onApplyBackgroundToAll: (
+    fitMode: 'contain' | 'cover',
+    canvasBg: CanvasBgMode,
+    customBgColor?: string
+  ) => void;
   closeSheetRef?: { current: (() => boolean) | null };
 }
+
+type RootSubmenu = null | 'audio' | 'text' | 'effects';
 
 export function MobileStudio({
   project,
@@ -128,6 +166,8 @@ export function MobileStudio({
   onTogglePlay,
   onSeek,
   onToggleMute,
+  onToggleMuteVideoTrack,
+  onCaptureCover,
   onToggleSnap,
   onChangeZoom,
   onAlignClips,
@@ -138,7 +178,14 @@ export function MobileStudio({
   onDuplicateSelected,
   onDeleteSelected,
   onImportFiles,
+  onReplaceClipWithFiles,
+  onReplaceClipWithAsset,
+  onToggleSelectedOverlay,
+  onExtractAudioFromActive,
+  onFreezeFrameAtPlayhead,
+  onSaveDrawStrokes,
   onAddRecordedAudio,
+  onAddTtsAudio,
   onAddMediaToTimeline,
   onAddMediaAsPip,
   onAddTrackLane,
@@ -153,19 +200,47 @@ export function MobileStudio({
   onChangeFps,
   onUpdateClip,
   onUpdateClipTiming,
+  onApplyBackgroundToAll,
   closeSheetRef,
 }: MobileStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 320 });
   const [activeSheet, setActiveSheet] = useState<MobileSheetType>(null);
-  const [mediaPipMode, setMediaPipMode] = useState(false);
+  const [effectsTab, setEffectsTab] = useState<EffectsCategoryTab>('all');
+  const [rootSubmenu, setRootSubmenu] = useState<RootSubmenu>(null);
+  const [targetLane, setTargetLane] = useState<number>(0);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  // Interactive Draw mode state
+  const [isDrawMode, setIsDrawMode] = useState(false);
+  const [drawColor, setDrawColor] = useState('#f24957');
+  const [drawSize, setDrawSize] = useState(8);
+  const [drawStrokes, setDrawStrokes] = useState<DrawStroke[]>([]);
+  const activeStrokeRef = useRef<DrawStroke | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMsg(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2200);
+  };
 
   useEffect(() => {
     if (!closeSheetRef) return;
     closeSheetRef.current = () => {
+      if (isDrawMode) {
+        setIsDrawMode(false);
+        setDrawStrokes([]);
+        return true;
+      }
       if (activeSheet !== null) {
         setActiveSheet(null);
+        return true;
+      }
+      if (rootSubmenu !== null) {
+        setRootSubmenu(null);
         return true;
       }
       return false;
@@ -173,13 +248,17 @@ export function MobileStudio({
     return () => {
       closeSheetRef.current = null;
     };
-  }, [activeSheet, closeSheetRef]);
-  const [targetLane, setTargetLane] = useState<number>(0);
+  }, [activeSheet, isDrawMode, rootSubmenu, closeSheetRef]);
+
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStateRef = useRef<{
     clipId: string;
     startDist: number;
+    startMidX: number;
+    startMidY: number;
     origScale: number;
+    origX: number;
+    origY: number;
   } | null>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
@@ -200,7 +279,7 @@ export function MobileStudio({
     const el = stageRef.current;
     if (!el) return;
     const update = () => {
-      const pad = 16;
+      const pad = 12;
       setStageSize({
         w: Math.max(120, el.clientWidth - pad),
         h: Math.max(120, el.clientHeight - pad),
@@ -234,25 +313,86 @@ export function MobileStudio({
     });
   }, [project, currentTime, dims.width, dims.height, mediaCache, mediaVersion, selectedClipId, dragState]);
 
+  // Render live drawing preview canvas when in Draw Mode
+  useEffect(() => {
+    const dc = drawCanvasRef.current;
+    if (!dc || !isDrawMode) return;
+    const ctx = dc.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, dc.width, dc.height);
+    const minSide = Math.min(dc.width, dc.height);
+    const renderStroke = (stroke: DrawStroke) => {
+      if (stroke.points.length === 0) return;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = stroke.color;
+      ctx.fillStyle = stroke.color;
+      ctx.lineWidth = Math.max(2, (stroke.size / 720) * minSide);
+      if (stroke.points.length === 1) {
+        const p = stroke.points[0];
+        ctx.beginPath();
+        ctx.arc(p.x * dc.width, p.y * dc.height, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.moveTo(stroke.points[0].x * dc.width, stroke.points[0].y * dc.height);
+        for (let i = 1; i < stroke.points.length - 1; i++) {
+          const p0 = stroke.points[i];
+          const p1 = stroke.points[i + 1];
+          const mx = ((p0.x + p1.x) / 2) * dc.width;
+          const my = ((p0.y + p1.y) / 2) * dc.height;
+          ctx.quadraticCurveTo(p0.x * dc.width, p0.y * dc.height, mx, my);
+        }
+        const last = stroke.points[stroke.points.length - 1];
+        ctx.lineTo(last.x * dc.width, last.y * dc.height);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+    drawStrokes.forEach(renderStroke);
+    if (activeStrokeRef.current) renderStroke(activeStrokeRef.current);
+  }, [drawStrokes, isDrawMode, dims.width, dims.height]);
+
+  const activeMainVideoClip =
+    project.clips.find(
+      (c) =>
+        c.track === 'video' &&
+        !project.tracks.video.hidden &&
+        currentTime >= c.start &&
+        currentTime < c.start + c.duration
+    ) || null;
+
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || isDrawMode) return;
     const rect = canvas.getBoundingClientRect();
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
-    // Two-finger pinch-to-zoom on selected sticker / text / PiP clip
+    // Two-finger pinch-to-resize & two-finger pan for ANY active clip (including main V1 video!)
     if (activePointersRef.current.size === 2) {
       const targetClip =
-        selectedClip && (selectedClip.track === 'overlay' || selectedClip.track === 'pip')
+        (selectedClip &&
+        (selectedClip.track === 'overlay' || selectedClip.track === 'pip' || selectedClip.track === 'video') &&
+        currentTime >= selectedClip.start &&
+        currentTime < selectedClip.start + selectedClip.duration
           ? selectedClip
-          : null;
+          : null) || activeMainVideoClip;
+
       if (targetClip && !project.tracks[targetClip.track]?.locked) {
+        onSelectClip(targetClip.id);
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const midX = (pts[0].x + pts[1].x) / 2;
+        const midY = (pts[0].y + pts[1].y) / 2;
         pinchStateRef.current = {
           clipId: targetClip.id,
           startDist: Math.max(20, dist),
+          startMidX: midX,
+          startMidY: midY,
           origScale: targetClip.scale,
+          origX: targetClip.x,
+          origY: targetClip.y,
         };
         setDragState(null);
         return;
@@ -319,8 +459,8 @@ export function MobileStudio({
       .reverse()
       .find(
         (c) =>
-          Math.abs(normX - c.x) < 0.24 * Math.max(0.75, c.scale) &&
-          Math.abs(normY - c.y) < 0.16 * Math.max(0.75, c.scale)
+          Math.abs(normX - c.x) < (c.kind === 'draw' ? 0.45 : 0.24 * Math.max(0.75, c.scale)) &&
+          Math.abs(normY - c.y) < (c.kind === 'draw' ? 0.45 : 0.16 * Math.max(0.75, c.scale))
       );
 
     const hitPip =
@@ -340,17 +480,19 @@ export function MobileStudio({
           return Math.abs(normX - c.x) < hitR && Math.abs(normY - c.y) < hitR;
         });
 
-    if (hitPip) {
-      onSelectClip(hitPip.id);
+    const hitTarget = hitPip || (!project.tracks.video.locked ? activeMainVideoClip : null);
+
+    if (hitTarget) {
+      onSelectClip(hitTarget.id);
       canvas.setPointerCapture(e.pointerId);
       setDragState({
-        clipId: hitPip.id,
+        clipId: hitTarget.id,
         mode: 'move',
         startX: e.clientX,
         startY: e.clientY,
-        origX: hitPip.x,
-        origY: hitPip.y,
-        origScale: hitPip.scale,
+        origX: hitTarget.x,
+        origY: hitTarget.y,
+        origScale: hitTarget.scale,
         startDist: 1,
         snapX: false,
         snapY: false,
@@ -359,25 +501,43 @@ export function MobileStudio({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!canvasRef.current) return;
+    if (!canvasRef.current || isDrawMode) return;
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
+    const rect = canvasRef.current.getBoundingClientRect();
 
-    // Active 2-finger pinch scaling
+    // Active 2-finger pinch scaling + smooth two-finger pan
     if (pinchStateRef.current && activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
       const ratio = dist / pinchStateRef.current.startDist;
       const nextScale = Number(
         Math.max(0.25, Math.min(3.5, pinchStateRef.current.origScale * ratio)).toFixed(2)
       );
-      onUpdateClip(pinchStateRef.current.clipId, (c) => ({ ...c, scale: nextScale }), false);
+      let nextX = Math.max(
+        0.05,
+        Math.min(0.95, pinchStateRef.current.origX + (midX - pinchStateRef.current.startMidX) / rect.width)
+      );
+      let nextY = Math.max(
+        0.05,
+        Math.min(0.95, pinchStateRef.current.origY + (midY - pinchStateRef.current.startMidY) / rect.height)
+      );
+      if (snapEnabled) {
+        if (Math.abs(nextX - 0.5) < 0.025) nextX = 0.5;
+        if (Math.abs(nextY - 0.5) < 0.025) nextY = 0.5;
+      }
+      onUpdateClip(
+        pinchStateRef.current.clipId,
+        (c) => ({ ...c, scale: nextScale, x: nextX, y: nextY }),
+        false
+      );
       return;
     }
 
     if (!dragState) return;
-    const rect = canvasRef.current.getBoundingClientRect();
 
     if (dragState.mode === 'resize') {
       const cx = rect.left + dragState.origX * rect.width;
@@ -416,7 +576,7 @@ export function MobileStudio({
     if (pinchStateRef.current && activePointersRef.current.size < 2) {
       const clip = project.clips.find((c) => c.id === pinchStateRef.current?.clipId);
       if (clip) {
-        onUpdateClip(clip.id, (c) => ({ ...c, scale: clip.scale }), true);
+        onUpdateClip(clip.id, (c) => ({ ...c, scale: clip.scale, x: clip.x, y: clip.y }), true);
       }
       pinchStateRef.current = null;
     }
@@ -431,6 +591,43 @@ export function MobileStudio({
 
     if (canvasRef.current?.hasPointerCapture(e.pointerId)) {
       canvasRef.current.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  // Interactive finger draw handlers
+  const handleDrawPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const dc = drawCanvasRef.current;
+    if (!dc) return;
+    dc.setPointerCapture(e.pointerId);
+    const rect = dc.getBoundingClientRect();
+    const pt = {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+    activeStrokeRef.current = { color: drawColor, size: drawSize, points: [pt] };
+    setDrawStrokes((s) => [...s]);
+  };
+
+  const handleDrawPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const dc = drawCanvasRef.current;
+    if (!dc || !activeStrokeRef.current) return;
+    const rect = dc.getBoundingClientRect();
+    const pt = {
+      x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+    };
+    activeStrokeRef.current.points.push(pt);
+    setDrawStrokes((s) => [...s]);
+  };
+
+  const handleDrawPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activeStrokeRef.current) {
+      const finished = activeStrokeRef.current;
+      activeStrokeRef.current = null;
+      setDrawStrokes((prev) => [...prev, finished]);
+    }
+    if (drawCanvasRef.current?.hasPointerCapture(e.pointerId)) {
+      drawCanvasRef.current.releasePointerCapture(e.pointerId);
     }
   };
 
@@ -451,17 +648,114 @@ export function MobileStudio({
       currentTime < selectedClip.start + selectedClip.duration - 0.15
   );
 
-  // Main bottom toolbar items (thumb-zone 48px targets with Captions & Transitions directly reachable)
-  const rootTools: { id: MobileSheetType; label: string; icon: React.ReactNode }[] = [
-    { id: 'media', label: t(lang, 'tabMedia'), icon: <FolderOpen className="w-5 h-5" /> },
-    { id: 'audio', label: t(lang, 'tabAudio'), icon: <Music className="w-5 h-5" /> },
-    { id: 'text', label: t(lang, 'tabText'), icon: <Type className="w-5 h-5" /> },
-    { id: 'captions', label: t(lang, 'tabCaptions'), icon: <Captions className="w-5 h-5" /> },
-    { id: 'filters', label: t(lang, 'tabFilters'), icon: <Palette className="w-5 h-5" /> },
-    { id: 'transitions', label: t(lang, 'tabTransitions'), icon: <ArrowRightLeft className="w-5 h-5" /> },
-    { id: 'stickers', label: t(lang, 'tabStickers'), icon: <Sparkles className="w-5 h-5" /> },
-    { id: 'format', label: t(lang, 'mobileFormat'), icon: <Ratio className="w-5 h-5" /> },
+  const openEffectsCategory = (cat: EffectsCategoryTab) => {
+    setEffectsTab(cat);
+    setActiveSheet('effects');
+  };
+
+  const toggleFlagWithToast = (
+    clip: TimelineClip,
+    updater: (c: TimelineClip) => TimelineClip,
+    msg: string
+  ) => {
+    onUpdateClip(clip.id, updater, true);
+    showToast(msg);
+  };
+
+  // CapCut Root Bottom Toolbar items (exact match to CapCut screenshots)
+  const rootBarItems: { id: string; label: string; icon: React.ReactNode; onClick: () => void }[] = [
+    {
+      id: 'edit',
+      label: t(lang, 'capEdit'),
+      icon: <Scissors className="w-5 h-5" />,
+      onClick: () => {
+        if (activeMainVideoClip) {
+          onSelectClip(activeMainVideoClip.id);
+        } else {
+          setActiveSheet('media');
+        }
+      },
+    },
+    {
+      id: 'audio',
+      label: t(lang, 'capAudio'),
+      icon: <Music className="w-5 h-5" />,
+      onClick: () => setRootSubmenu('audio'),
+    },
+    {
+      id: 'text',
+      label: t(lang, 'capText'),
+      icon: <Type className="w-5 h-5" />,
+      onClick: () => setRootSubmenu('text'),
+    },
+    {
+      id: 'effects',
+      label: t(lang, 'capEffects'),
+      icon: <Sparkles className="w-5 h-5" />,
+      onClick: () => setRootSubmenu('effects'),
+    },
+    {
+      id: 'overlay',
+      label: t(lang, 'capOverlay'),
+      icon: <Layers className="w-5 h-5" />,
+      onClick: () => setActiveSheet('overlay_media'),
+    },
+    {
+      id: 'filters',
+      label: t(lang, 'capFilters'),
+      icon: <Palette className="w-5 h-5" />,
+      onClick: () => setActiveSheet('filters'),
+    },
+    {
+      id: 'adjust',
+      label: t(lang, 'capAdjust'),
+      icon: <SlidersHorizontal className="w-5 h-5" />,
+      onClick: () => setActiveSheet('adjust'),
+    },
+    {
+      id: 'stickers',
+      label: t(lang, 'capStickers'),
+      icon: <Flame className="w-5 h-5" />,
+      onClick: () => setActiveSheet('stickers'),
+    },
+    {
+      id: 'aspect',
+      label: t(lang, 'capAspectRatio'),
+      icon: <Ratio className="w-5 h-5" />,
+      onClick: () => setActiveSheet('format'),
+    },
+    {
+      id: 'background',
+      label: t(lang, 'capBackground'),
+      icon: <Square className="w-5 h-5" />,
+      onClick: () => setActiveSheet('background'),
+    },
   ];
+
+  const renderToolBtn = (
+    key: string,
+    label: string,
+    icon: React.ReactNode,
+    onClick: () => void,
+    options?: { active?: boolean; disabled?: boolean; danger?: boolean }
+  ) => (
+    <button
+      key={key}
+      type="button"
+      onClick={onClick}
+      disabled={options?.disabled}
+      className={`min-w-[58px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 shrink-0 disabled:opacity-35 ${
+        options?.danger
+          ? 'text-rose-400'
+          : options?.active
+          ? 'text-[#22d3ee]'
+          : 'text-neutral-200 hover:text-white'
+      }`}
+    >
+      {icon}
+      <span className="text-[10px] font-medium leading-none whitespace-nowrap">{label}</span>
+    </button>
+  );
 
   return (
     <div className="h-[100dvh] w-full max-w-[100vw] flex flex-col bg-[#0b0a0d] text-white overflow-hidden select-none">
@@ -518,7 +812,7 @@ export function MobileStudio({
             <button
               type="button"
               onClick={onOpenExport}
-              className="min-h-[38px] px-3 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] active:scale-95 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-transform whitespace-nowrap"
+              className="min-h-[38px] px-3 rounded-xl bg-[#22d3ee] hover:bg-[#38bdf8] active:scale-95 text-[#081014] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-transform whitespace-nowrap"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{t(lang, 'exportBtn')}</span>
@@ -530,7 +824,7 @@ export function MobileStudio({
       {/* Main Live Video Preview Viewport */}
       <div
         ref={stageRef}
-        className="flex-1 min-h-0 w-full flex items-center justify-center p-2 bg-[#08070a] relative overflow-hidden"
+        className="flex-1 min-h-0 w-full flex items-center justify-center p-1.5 bg-[#08070a] relative overflow-hidden"
       >
         <div
           className="relative flex items-center justify-center bg-black shadow-2xl ring-1 ring-white/10 overflow-hidden rounded-sm"
@@ -550,7 +844,40 @@ export function MobileStudio({
             onPointerCancel={handleCanvasPointerUp}
             className="w-full h-full block"
           />
+
+          {/* CapCut-style 9:16 Two-Finger Pinch Resize Hint at top of portrait frame */}
+          {project.aspectRatio === '9:16' && activeMainVideoClip && !isDrawMode && (
+            <div className="absolute top-2 inset-x-2 text-center pointer-events-none z-10">
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-black/45 text-[10px] font-medium text-white/90 tracking-tight drop-shadow">
+                {t(lang, 'resizeVideoHint')}
+              </span>
+            </div>
+          )}
+
+          {/* Live Draw Overlay Canvas when in Draw Mode */}
+          {isDrawMode && (
+            <canvas
+              ref={drawCanvasRef}
+              width={dims.width}
+              height={dims.height}
+              style={{ touchAction: 'none' }}
+              onPointerDown={handleDrawPointerDown}
+              onPointerMove={handleDrawPointerMove}
+              onPointerUp={handleDrawPointerUp}
+              onPointerCancel={handleDrawPointerUp}
+              className="absolute inset-0 w-full h-full z-20 cursor-crosshair"
+            />
+          )}
         </div>
+
+        {/* Non-blocking Toast Confirmation */}
+        {toastMsg && (
+          <div className="absolute bottom-3 inset-x-0 flex justify-center pointer-events-none z-30">
+            <div className="px-3.5 py-1.5 rounded-full bg-[#151822]/95 border border-[#22d3ee]/40 text-xs font-bold text-white shadow-xl">
+              {toastMsg}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Slim CapCut Mobile Playback & Quick History Strip */}
@@ -611,74 +938,250 @@ export function MobileStudio({
         </div>
       </div>
 
-      {/* Touch-Optimized Multi-Track Timeline */}
-      <MobileTimeline
-        project={project}
-        lang={lang}
-        currentTime={currentTime}
-        totalDuration={totalDuration}
-        selectedClipId={selectedClipId}
-        zoom={zoom}
-        snapEnabled={snapEnabled}
-        onSelectClip={onSelectClip}
-        onSeek={onSeek}
-        onOpenAddMedia={(lane) => {
-          setTargetLane(lane ?? 0);
-          setMediaPipMode(false);
-          setActiveSheet('media');
-        }}
-        onOpenAddPip={(lane) => {
-          setTargetLane(lane ?? 0);
-          setMediaPipMode(true);
-          setActiveSheet('media');
-        }}
-        onOpenAddAudio={(lane) => {
-          setTargetLane(lane ?? 0);
-          setActiveSheet('audio');
-        }}
-        onAddTrackLane={onAddTrackLane}
-        onRemoveTrackLane={onRemoveTrackLane}
-        onToggleSnap={onToggleSnap}
-        onChangeZoom={onChangeZoom}
-        onAlignClips={onAlignClips}
-        onUpdateClipTiming={onUpdateClipTiming}
-      />
-
-      {/* CapCut Mobile Thumb-Zone Bottom Tool Bar */}
-      <nav className="h-16 shrink-0 bg-[#131116]/95 backdrop-blur-md border-t border-white/[0.08] px-2 pb-safe flex items-center overflow-x-auto no-scrollbar z-30">
-        {!selectedClip ? (
-          <div className="flex items-center justify-start sm:justify-around gap-1 min-w-full">
-            {rootTools.map((item) => (
+      {/* Draw Brush Controls Bar OR Touch Multi-Track Timeline */}
+      {isDrawMode ? (
+        <div className="shrink-0 bg-[#14161e] border-t border-white/10 p-3 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold text-white">{t(lang, 'drawHint')}</span>
+            <div className="flex items-center gap-1.5">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => {
-                  setTargetLane(0);
-                  if (item.id === 'media') setMediaPipMode(false);
-                  setActiveSheet(item.id);
-                }}
-                className={`min-w-[56px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 shrink-0 ${
-                  activeSheet === item.id
-                    ? 'text-[#f24957]'
-                    : 'text-neutral-300 hover:text-white'
-                }`}
+                onClick={() => setDrawStrokes((s) => s.slice(0, -1))}
+                disabled={drawStrokes.length === 0}
+                className="px-2.5 h-8 rounded-lg bg-white/[0.08] text-xs font-semibold text-neutral-200 disabled:opacity-35 cursor-pointer"
               >
-                {item.icon}
-                <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                  {item.label}
-                </span>
+                {t(lang, 'drawUndo')}
               </button>
+              <button
+                type="button"
+                onClick={() => setDrawStrokes([])}
+                disabled={drawStrokes.length === 0}
+                className="px-2.5 h-8 rounded-lg bg-white/[0.08] text-xs font-semibold text-neutral-200 disabled:opacity-35 cursor-pointer"
+              >
+                {t(lang, 'drawClear')}
+              </button>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+            {BG_SWATCH_COLORS.map((col) => (
+              <button
+                key={col}
+                type="button"
+                onClick={() => setDrawColor(col)}
+                style={{ backgroundColor: col }}
+                className={`w-7 h-7 rounded-full border-2 shrink-0 cursor-pointer ${
+                  drawColor === col ? 'border-[#22d3ee] scale-110' : 'border-white/25'
+                }`}
+              />
             ))}
           </div>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-neutral-300 shrink-0">{t(lang, 'drawBrushSize')}</span>
+            <input
+              type="range"
+              min={3}
+              max={24}
+              value={drawSize}
+              onChange={(e) => setDrawSize(Number(e.target.value))}
+              className="studio-slider flex-1"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setIsDrawMode(false);
+                setDrawStrokes([]);
+              }}
+              className="px-3 h-9 rounded-xl bg-white/[0.08] text-xs font-bold text-neutral-200 cursor-pointer inline-flex items-center gap-1"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>{t(lang, 'cancel')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (drawStrokes.length > 0) {
+                  onSaveDrawStrokes(drawStrokes);
+                }
+                setIsDrawMode(false);
+                setDrawStrokes([]);
+              }}
+              className="px-3.5 h-9 rounded-xl bg-[#22d3ee] text-[#081014] text-xs font-extrabold cursor-pointer inline-flex items-center gap-1"
+            >
+              <Check className="w-4 h-4" />
+              <span>{t(lang, 'drawDone')}</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <MobileTimeline
+          project={project}
+          lang={lang}
+          currentTime={currentTime}
+          totalDuration={totalDuration}
+          selectedClipId={selectedClipId}
+          zoom={zoom}
+          snapEnabled={snapEnabled}
+          onSelectClip={(id) => {
+            onSelectClip(id);
+            if (id) setRootSubmenu(null);
+          }}
+          onSeek={onSeek}
+          onOpenAddMedia={(lane) => {
+            setTargetLane(lane ?? 0);
+            setActiveSheet('media');
+          }}
+          onOpenAddPip={(lane) => {
+            setTargetLane(lane ?? 0);
+            setActiveSheet('overlay_media');
+          }}
+          onOpenAddAudio={(lane) => {
+            setTargetLane(lane ?? 0);
+            setActiveSheet('audio');
+          }}
+          onOpenAddText={() => setActiveSheet('text')}
+          onToggleMuteVideoTrack={onToggleMuteVideoTrack}
+          onCaptureCover={() => {
+            const thumb = onCaptureCover();
+            if (thumb) showToast(t(lang, 'coverSavedToast'));
+          }}
+          onAddTrackLane={onAddTrackLane}
+          onRemoveTrackLane={onRemoveTrackLane}
+          onToggleSnap={onToggleSnap}
+          onChangeZoom={onChangeZoom}
+          onAlignClips={onAlignClips}
+          onUpdateClipTiming={onUpdateClipTiming}
+        />
+      )}
+
+      {/* CapCut Multi-Level Thumb-Zone Bottom Tool Bar */}
+      <nav className="h-16 shrink-0 bg-[#131116]/95 backdrop-blur-md border-t border-white/[0.08] px-2 pb-safe flex items-center overflow-x-auto no-scrollbar z-30">
+        {!selectedClip ? (
+          rootSubmenu === null ? (
+            <div className="flex items-center justify-start sm:justify-around gap-1 min-w-full">
+              {rootBarItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setTargetLane(0);
+                    item.onClick();
+                  }}
+                  className="min-w-[58px] min-h-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer active:scale-95 shrink-0 text-neutral-200 hover:text-white"
+                >
+                  {item.icon}
+                  <span className="text-[10px] font-medium leading-none whitespace-nowrap">
+                    {item.label}
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="flex items-center justify-start sm:justify-around gap-1.5 min-w-full">
+              <button
+                type="button"
+                onClick={() => setRootSubmenu(null)}
+                className="min-w-[50px] min-h-[48px] px-2 rounded-xl bg-white/[0.06] text-neutral-200 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer"
+              >
+                <ChevronRight className={`w-5 h-5 ${lang === 'en' ? 'rotate-180' : ''}`} />
+                <span className="text-[10px] font-medium leading-none whitespace-nowrap">
+                  {t(lang, 'mobileBack')}
+                </span>
+              </button>
+
+              {rootSubmenu === 'audio' && (
+                <>
+                  {renderToolBtn('sounds', t(lang, 'capSounds'), <Music className="w-5 h-5" />, () =>
+                    setActiveSheet('audio')
+                  )}
+                  {renderToolBtn('sfx', t(lang, 'capSoundFx'), <AudioWaveform className="w-5 h-5" />, () =>
+                    setActiveSheet('audio_sfx')
+                  )}
+                  {renderToolBtn('extract', t(lang, 'capExtract'), <Film className="w-5 h-5" />, () => {
+                    if (onExtractAudioFromActive()) showToast(t(lang, 'audioExtractedToast'));
+                  })}
+                  {renderToolBtn('record', t(lang, 'capRecord'), <Mic className="w-5 h-5 text-[#f24957]" />, () =>
+                    setActiveSheet('audio')
+                  )}
+                  {renderToolBtn(
+                    'tts',
+                    t(lang, 'capTextToAudio'),
+                    <Volume2 className="w-5 h-5" />,
+                    () => setActiveSheet('text_to_audio')
+                  )}
+                </>
+              )}
+
+              {rootSubmenu === 'text' && (
+                <>
+                  {renderToolBtn('add-text', t(lang, 'capAddText'), <Type className="w-5 h-5" />, () =>
+                    setActiveSheet('text')
+                  )}
+                  {renderToolBtn(
+                    'auto-cap',
+                    t(lang, 'capAutoCaptions'),
+                    <Captions className="w-5 h-5" />,
+                    () => setActiveSheet('captions')
+                  )}
+                  {renderToolBtn('stickers', t(lang, 'capStickers'), <Flame className="w-5 h-5" />, () =>
+                    setActiveSheet('stickers')
+                  )}
+                  {renderToolBtn('draw', t(lang, 'capDraw'), <Brush className="w-5 h-5 text-[#22d3ee]" />, () =>
+                    setIsDrawMode(true)
+                  )}
+                  {renderToolBtn('text-tpl', t(lang, 'capTextTemplate'), <Sparkles className="w-5 h-5" />, () =>
+                    setActiveSheet('text')
+                  )}
+                  {renderToolBtn('text-fx', t(lang, 'capTextFx'), <Wand2 className="w-5 h-5" />, () =>
+                    setActiveSheet('text_fx')
+                  )}
+                  {renderToolBtn(
+                    'text-tts',
+                    t(lang, 'capTextToAudio'),
+                    <Volume2 className="w-5 h-5" />,
+                    () => setActiveSheet('text_to_audio')
+                  )}
+                </>
+              )}
+
+              {rootSubmenu === 'effects' && (
+                <>
+                  {renderToolBtn(
+                    'vfx',
+                    t(lang, 'capVideoEffects'),
+                    <Sparkles className="w-5 h-5" />,
+                    () => openEffectsCategory('video')
+                  )}
+                  {renderToolBtn(
+                    'bfx',
+                    t(lang, 'capBodyEffects'),
+                    <UserCheck className="w-5 h-5" />,
+                    () => openEffectsCategory('body')
+                  )}
+                  {renderToolBtn(
+                    'pfx',
+                    t(lang, 'capPhotoEffects'),
+                    <ImageIcon className="w-5 h-5" />,
+                    () => openEffectsCategory('ai')
+                  )}
+                  {renderToolBtn('aifx', t(lang, 'capAiEffects'), <Wand2 className="w-5 h-5" />, () =>
+                    openEffectsCategory('ai')
+                  )}
+                  {renderToolBtn('ef-filters', t(lang, 'capFilters'), <Palette className="w-5 h-5" />, () =>
+                    setActiveSheet('filters')
+                  )}
+                </>
+              )}
+            </div>
+          )
         ) : (
-          <div className="w-full flex items-center justify-start sm:justify-around gap-1.5">
+          <div className="flex items-center justify-start gap-1.5 min-w-full">
             <button
               type="button"
               onClick={() => {
                 setActiveSheet(null);
                 onSelectClip(null);
               }}
-              className="min-w-[52px] min-h-[48px] px-2 rounded-xl bg-white/[0.06] text-neutral-200 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer"
+              className="min-w-[50px] min-h-[48px] px-2 rounded-xl bg-white/[0.06] text-neutral-200 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer"
             >
               <ChevronRight className={`w-5 h-5 ${lang === 'en' ? 'rotate-180' : ''}`} />
               <span className="text-[10px] font-medium leading-none whitespace-nowrap">
@@ -686,78 +1189,247 @@ export function MobileStudio({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={onSplitAtPlayhead}
-              disabled={!canSplit}
-              className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-neutral-100 disabled:opacity-35 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-            >
-              <Scissors className="w-5 h-5 text-[#f24957]" />
-              <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                {t(lang, 'split').split(' ')[0]}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setActiveSheet('inspector')}
-              className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-neutral-100 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-            >
-              <SlidersHorizontal className="w-5 h-5" />
-              <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                {t(lang, 'mobileEdit')}
-              </span>
-            </button>
-
-            {(selectedClip.track === 'video' || selectedClip.track === 'pip') && (
+            {(selectedClip.kind === 'video' || selectedClip.kind === 'image') && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet('filters')}
-                  className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-neutral-100 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-                >
-                  <Palette className="w-5 h-5" />
-                  <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                    {t(lang, 'tabFilters')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveSheet('transitions')}
-                  className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-neutral-100 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-                >
-                  <ArrowRightLeft className="w-5 h-5" />
-                  <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                    {t(lang, 'tabTransitions')}
-                  </span>
-                </button>
+                {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
+                  disabled: !canSplit,
+                })}
+                {selectedClip.kind === 'video' &&
+                  renderToolBtn('vol', t(lang, 'capVolume'), <Volume2 className="w-5 h-5" />, () =>
+                    setActiveSheet('volume')
+                  )}
+                {renderToolBtn('anim', t(lang, 'capAnimations'), <Activity className="w-5 h-5" />, () =>
+                  setActiveSheet('animations')
+                )}
+                {renderToolBtn('fx', t(lang, 'capEffects'), <Sparkles className="w-5 h-5" />, () =>
+                  openEffectsCategory('all')
+                )}
+                {renderToolBtn(
+                  'del',
+                  t(lang, 'capDelete'),
+                  <Trash2 className="w-5 h-5" />,
+                  () => {
+                    setActiveSheet(null);
+                    onDeleteSelected();
+                  },
+                  { danger: true }
+                )}
+                {renderToolBtn('spd', t(lang, 'capSpeed'), <Gauge className="w-5 h-5" />, () =>
+                  setActiveSheet('speed')
+                )}
+                {renderToolBtn('beats', t(lang, 'capBeats'), <AudioWaveform className="w-5 h-5" />, () =>
+                  setActiveSheet('beats')
+                )}
+                {renderToolBtn('crop', t(lang, 'capCrop'), <Crop className="w-5 h-5" />, () =>
+                  setActiveSheet('crop')
+                )}
+                {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
+                {renderToolBtn('rep', t(lang, 'capReplace'), <RefreshCw className="w-5 h-5" />, () =>
+                  setActiveSheet('replace_media')
+                )}
+                {renderToolBtn(
+                  'ovl',
+                  t(lang, 'capOverlay'),
+                  <Layers className="w-5 h-5" />,
+                  () => {
+                    const nextTrack = onToggleSelectedOverlay();
+                    if (nextTrack) {
+                      showToast(
+                        nextTrack === 'pip'
+                          ? t(lang, 'movedToOverlayToast')
+                          : t(lang, 'movedToMainToast')
+                      );
+                    }
+                  },
+                  { active: selectedClip.track === 'pip' }
+                )}
+                {renderToolBtn('adj', t(lang, 'capAdjust'), <SlidersHorizontal className="w-5 h-5" />, () =>
+                  setActiveSheet('adjust')
+                )}
+                {renderToolBtn('flt', t(lang, 'capFilters'), <Palette className="w-5 h-5" />, () =>
+                  setActiveSheet('filters')
+                )}
+                {renderToolBtn('retouch', t(lang, 'capRetouch'), <Wand2 className="w-5 h-5" />, () =>
+                  setActiveSheet('retouch')
+                )}
+                {renderToolBtn(
+                  'hd',
+                  t(lang, 'capVideoQuality'),
+                  <Sparkles className="w-5 h-5" />,
+                  () =>
+                    toggleFlagWithToast(
+                      selectedClip,
+                      (c) => ({ ...c, videoQualityHd: !c.videoQualityHd }),
+                      t(lang, 'hdQualityLabel')
+                    ),
+                  { active: Boolean(selectedClip.videoQualityHd) }
+                )}
+                {renderToolBtn('rmbg', t(lang, 'capRemoveBg'), <UserCheck className="w-5 h-5" />, () =>
+                  setActiveSheet('background')
+                )}
+                {renderToolBtn('opac', t(lang, 'capOpacity'), <Droplets className="w-5 h-5" />, () =>
+                  setActiveSheet('opacity')
+                )}
+                {renderToolBtn('mblur', t(lang, 'capMotionBlur'), <Activity className="w-5 h-5" />, () =>
+                  setActiveSheet('motion_blur')
+                )}
+                {renderToolBtn('trans', t(lang, 'capTransform'), <Move className="w-5 h-5" />, () =>
+                  setActiveSheet('transform')
+                )}
+                {renderToolBtn(
+                  'stab',
+                  t(lang, 'capStabilize'),
+                  <ShieldCheck className="w-5 h-5" />,
+                  () =>
+                    toggleFlagWithToast(
+                      selectedClip,
+                      (c) => ({ ...c, stabilize: !c.stabilize }),
+                      t(lang, 'stabilizeActive')
+                    ),
+                  { active: Boolean(selectedClip.stabilize) }
+                )}
+                {selectedClip.kind === 'video' && (
+                  <>
+                    {renderToolBtn(
+                      'ext-aud',
+                      t(lang, 'capExtractAudio'),
+                      <Music className="w-5 h-5" />,
+                      () => {
+                        if (onExtractAudioFromActive()) showToast(t(lang, 'audioExtractedToast'));
+                      }
+                    )}
+                    {renderToolBtn(
+                      'iso-v',
+                      t(lang, 'capIsolateVoice'),
+                      <ShieldCheck className="w-5 h-5" />,
+                      () => setActiveSheet('audio_fx'),
+                      { active: Boolean(selectedClip.audioFx?.denoise) }
+                    )}
+                    {renderToolBtn(
+                      'red-n',
+                      t(lang, 'capReduceNoise'),
+                      <AudioWaveform className="w-5 h-5" />,
+                      () => setActiveSheet('audio_fx')
+                    )}
+                    {renderToolBtn(
+                      'aud-fx',
+                      t(lang, 'capAudioEffects'),
+                      <Wand2 className="w-5 h-5" />,
+                      () => setActiveSheet('audio_fx')
+                    )}
+                    {renderToolBtn(
+                      'enh-v',
+                      t(lang, 'capEnhanceVoice'),
+                      <Mic className="w-5 h-5" />,
+                      () => setActiveSheet('audio_fx'),
+                      { active: Boolean(selectedClip.audioFx?.voiceEnhance) }
+                    )}
+                  </>
+                )}
+                {renderToolBtn('freeze', t(lang, 'capFreeze'), <Snowflake className="w-5 h-5" />, () => {
+                  if (onFreezeFrameAtPlayhead()) showToast(t(lang, 'freezeCreatedToast'));
+                })}
+                {renderToolBtn(
+                  'rev',
+                  t(lang, 'capReverse'),
+                  <RotateCcw className="w-5 h-5" />,
+                  () =>
+                    toggleFlagWithToast(
+                      selectedClip,
+                      (c) => ({ ...c, reversed: !c.reversed }),
+                      t(lang, 'reverseActive')
+                    ),
+                  { active: Boolean(selectedClip.reversed) }
+                )}
+                {renderToolBtn('mask', t(lang, 'capMask'), <Square className="w-5 h-5" />, () =>
+                  setActiveSheet('mask')
+                )}
               </>
             )}
 
-            <button
-              type="button"
-              onClick={onDuplicateSelected}
-              className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-neutral-100 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-            >
-              <Copy className="w-5 h-5" />
-              <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                {t(lang, 'duplicate')}
-              </span>
-            </button>
+            {selectedClip.kind === 'text' && (
+              <>
+                {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
+                  disabled: !canSplit,
+                })}
+                {renderToolBtn('edit-txt', t(lang, 'capEdit'), <SlidersHorizontal className="w-5 h-5" />, () =>
+                  setActiveSheet('inspector')
+                )}
+                {renderToolBtn('txt-fx', t(lang, 'capTextFx'), <Wand2 className="w-5 h-5" />, () =>
+                  setActiveSheet('text_fx')
+                )}
+                {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
+                {renderToolBtn(
+                  'del',
+                  t(lang, 'capDelete'),
+                  <Trash2 className="w-5 h-5" />,
+                  () => {
+                    setActiveSheet(null);
+                    onDeleteSelected();
+                  },
+                  { danger: true }
+                )}
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={() => {
-                setActiveSheet(null);
-                onDeleteSelected();
-              }}
-              className="min-w-[56px] min-h-[48px] px-2 rounded-xl text-rose-400 flex flex-col items-center justify-center gap-1 shrink-0 cursor-pointer active:scale-95"
-            >
-              <Trash2 className="w-5 h-5" />
-              <span className="text-[10px] font-medium leading-none whitespace-nowrap">
-                {t(lang, 'deleteClip')}
-              </span>
-            </button>
+            {(selectedClip.kind === 'sticker' || selectedClip.kind === 'draw') && (
+              <>
+                {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
+                  disabled: !canSplit,
+                })}
+                {renderToolBtn('edit-st', t(lang, 'capEdit'), <SlidersHorizontal className="w-5 h-5" />, () =>
+                  setActiveSheet('inspector')
+                )}
+                {renderToolBtn('opac', t(lang, 'capOpacity'), <Droplets className="w-5 h-5" />, () =>
+                  setActiveSheet('opacity')
+                )}
+                {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
+                {renderToolBtn(
+                  'del',
+                  t(lang, 'capDelete'),
+                  <Trash2 className="w-5 h-5" />,
+                  () => {
+                    setActiveSheet(null);
+                    onDeleteSelected();
+                  },
+                  { danger: true }
+                )}
+              </>
+            )}
+
+            {selectedClip.kind === 'audio' && (
+              <>
+                {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
+                  disabled: !canSplit,
+                })}
+                {renderToolBtn('vol', t(lang, 'capVolume'), <Volume2 className="w-5 h-5" />, () =>
+                  setActiveSheet('volume')
+                )}
+                {renderToolBtn('spd', t(lang, 'capSpeed'), <Gauge className="w-5 h-5" />, () =>
+                  setActiveSheet('speed')
+                )}
+                {renderToolBtn('beats', t(lang, 'capBeats'), <AudioWaveform className="w-5 h-5" />, () =>
+                  setActiveSheet('beats')
+                )}
+                {renderToolBtn(
+                  'aud-fx',
+                  t(lang, 'capAudioEffects'),
+                  <ShieldCheck className="w-5 h-5" />,
+                  () => setActiveSheet('audio_fx')
+                )}
+                {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
+                {renderToolBtn(
+                  'del',
+                  t(lang, 'capDelete'),
+                  <Trash2 className="w-5 h-5" />,
+                  () => {
+                    setActiveSheet(null);
+                    onDeleteSelected();
+                  },
+                  { danger: true }
+                )}
+              </>
+            )}
           </div>
         )}
       </nav>
@@ -765,8 +1437,7 @@ export function MobileStudio({
       {/* Translucent Slide-Up Bottom Sheet */}
       <MobileBottomSheet
         sheet={activeSheet}
-        mediaPipMode={mediaPipMode}
-        onChangeMediaPipMode={setMediaPipMode}
+        effectsInitialTab={effectsTab}
         lang={lang}
         project={project}
         uploadedAssets={uploadedAssets}
@@ -774,7 +1445,10 @@ export function MobileStudio({
         currentTime={currentTime}
         onClose={() => setActiveSheet(null)}
         onImportFiles={(files, autoAdd, track) => onImportFiles(files, autoAdd, track, targetLane)}
+        onReplaceClipWithFiles={onReplaceClipWithFiles}
+        onReplaceClipWithAsset={onReplaceClipWithAsset}
         onAddRecordedAudio={(blob) => onAddRecordedAudio(blob, targetLane)}
+        onAddTtsAudio={onAddTtsAudio}
         onAddMediaToTimeline={(asset) => onAddMediaToTimeline(asset, targetLane)}
         onAddMediaAsPip={(asset) => onAddMediaAsPip(asset, targetLane)}
         onAddTextPreset={onAddTextPreset}
@@ -786,6 +1460,7 @@ export function MobileStudio({
         onChangeAspectRatio={onChangeAspectRatio}
         onChangeFps={onChangeFps}
         onUpdateClip={onUpdateClip}
+        onApplyBackgroundToAll={onApplyBackgroundToAll}
       />
     </div>
   );

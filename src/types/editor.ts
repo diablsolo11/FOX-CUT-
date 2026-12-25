@@ -4,11 +4,11 @@ export type AspectRatio = '9:16' | '16:9' | '1:1' | '4:5' | '4:3' | '3:4' | '21:
 
 export type FitMode = 'cover' | 'contain';
 
-export type CanvasBgMode = 'black' | 'blur' | 'white' | 'redfox';
+export type CanvasBgMode = 'black' | 'blur' | 'white' | 'redfox' | 'custom';
 
 export type TrackType = 'overlay' | 'pip' | 'video' | 'audio';
 
-export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio';
+export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio' | 'draw';
 
 export type TransitionType =
   | 'none'
@@ -219,6 +219,31 @@ export interface StickerProperties {
   animation: TextAnimation;
 }
 
+export type MaskShape =
+  | 'none'
+  | 'cinema'
+  | 'circle'
+  | 'rect'
+  | 'split-h'
+  | 'split-v'
+  | 'heart'
+  | 'star';
+
+export interface MaskSettings {
+  shape: MaskShape;
+  scale?: number; // 0.25 to 1.5
+}
+
+export interface DrawStroke {
+  color: string;
+  size: number;
+  points: Array<{ x: number; y: number }>;
+}
+
+export interface DrawProperties {
+  strokes: DrawStroke[];
+}
+
 export interface TimelineClip {
   id: string;
   track: TrackType;
@@ -245,6 +270,8 @@ export interface TimelineClip {
   fadeIn: number;   // seconds
   fadeOut: number;  // seconds
   audioFx?: AudioFxSettings;
+  reversed?: boolean;
+  beats?: number[]; // relative seconds from clip start
 
   // Transform (normalized x, y where 0.5, 0.5 is center)
   x: number;
@@ -256,18 +283,27 @@ export interface TimelineClip {
   opacity: number;  // 0 to 1
   fitMode?: FitMode;
   canvasBg?: CanvasBgMode;
+  customBgColor?: string;
   borderRadius?: number; // px for PiP rounded corners
 
-  // Visual grading & transitions (video / image)
+  // Visual grading, masks, FX & transitions (video / image)
   filterId: string;
   adjustments: ColorAdjustments;
   transitionIn: TransitionType;
   transitionDuration: number;
   motion: MotionPreset;
+  effectId?: string;
+  effectIntensity?: number; // 0 to 100
+  mask?: MaskSettings;
+  retouch?: number;         // 0 to 100
+  motionBlur?: number;      // 0 to 100
+  videoQualityHd?: boolean;
+  stabilize?: boolean;
 
-  // Text / Sticker payloads
+  // Text / Sticker / Draw payloads
   text?: TextProperties;
   sticker?: StickerProperties;
+  draw?: DrawProperties;
 }
 
 export interface TrackSettings {
@@ -291,6 +327,7 @@ export interface EditorProject {
   clips: TimelineClip[];
   tracks: TrackSettings;
   trackCounts?: TrackCounts;
+  coverThumbnail?: string;
   updatedAt: number;
 }
 

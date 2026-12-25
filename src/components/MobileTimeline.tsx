@@ -4,12 +4,16 @@ import {
   ArrowDown,
   ArrowUp,
   Film,
+  Image as ImageIcon,
   Layers,
   Magnet,
   Maximize,
   Music,
+  Pencil,
   Plus,
   Type,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -31,6 +35,9 @@ interface MobileTimelineProps {
   onOpenAddMedia: (targetLane?: number) => void;
   onOpenAddPip: (targetLane?: number) => void;
   onOpenAddAudio: (targetLane?: number) => void;
+  onOpenAddText: () => void;
+  onToggleMuteVideoTrack: () => void;
+  onCaptureCover: () => void;
   onAddTrackLane: (track: 'pip' | 'audio') => void;
   onRemoveTrackLane: (track: 'pip' | 'audio', laneIndex: number) => void;
   onToggleSnap: () => void;
@@ -69,6 +76,9 @@ export function MobileTimeline({
   onOpenAddMedia,
   onOpenAddPip,
   onOpenAddAudio,
+  onOpenAddText,
+  onToggleMuteVideoTrack,
+  onCaptureCover,
   onAddTrackLane,
   onRemoveTrackLane,
   onToggleSnap,
@@ -110,7 +120,7 @@ export function MobileTimeline({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const LEFT_PAD = 40; // pl-10
+    const LEFT_PAD = 80; // pl-20
 
     const onWheel = (e: WheelEvent) => {
       if (!e.altKey && !e.ctrlKey && !e.metaKey) return;
@@ -205,7 +215,7 @@ export function MobileTimeline({
     if (scrubbing || dragInfo || pinchZoomRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
-    const playheadPx = currentTime * zoom + 40;
+    const playheadPx = currentTime * zoom + 80;
     const viewLeft = el.scrollLeft;
     const viewRight = viewLeft + el.clientWidth;
     if (playheadPx > viewRight - 48) {
@@ -234,7 +244,7 @@ export function MobileTimeline({
     const el = scrollRef.current;
     if (!el) return 0;
     const rect = el.getBoundingClientRect();
-    const x = clientX - rect.left + el.scrollLeft - 40;
+    const x = clientX - rect.left + el.scrollLeft - 80;
     return Math.max(0, Math.min(timelineSeconds, x / zoom));
   };
 
@@ -659,8 +669,8 @@ export function MobileTimeline({
         onClick={() => onSelectClip(null)}
       >
         <div
-          style={{ width: `${timelineWidthPx + 140}px`, minHeight: '100%' }}
-          className="relative flex flex-col pl-10 pr-24 pb-3"
+          style={{ width: `${timelineWidthPx + 180}px`, minHeight: '100%' }}
+          className="relative flex flex-col pl-20 pr-24 pb-3"
         >
           {/* Sticky touch-friendly scrubbable time ruler */}
           <div
@@ -711,7 +721,7 @@ export function MobileTimeline({
                     ((pipLaneCount > 0 && lane.key === `pip-${pipLaneCount - 1}`) ||
                       (pipLaneCount === 0 && lane.key === 'video-0')) && (
                       <div className="h-9 relative rounded-md border border-dashed border-sky-400 bg-sky-500/18 shadow-[inset_0_0_14px_rgba(56,189,248,0.22)] transition-all">
-                        <div className="sticky -left-9 top-0 h-full w-8 -ml-9 float-left rounded-md border border-sky-400/50 bg-sky-500/20 flex flex-col items-center justify-center gap-0.5 z-20 text-sky-300">
+                        <div className="sticky -left-[74px] top-0 h-full w-[68px] -ml-[74px] float-left rounded-md border border-sky-400/50 bg-sky-500/20 flex flex-col items-center justify-center gap-0.5 z-20 text-sky-300">
                           <Plus className="w-3 h-3" />
                           <span className="text-[8px] font-mono-tabular font-bold leading-none">
                             V{pipLaneCount + 2}
@@ -737,34 +747,87 @@ export function MobileTimeline({
                         : 'bg-[#151820]/75 border-white/[0.05]'
                     }`}
                   >
-                    {/* Sticky Left Track Badge */}
-                    <div
-                      className={`sticky -left-9 top-0 h-full w-8 -ml-9 float-left rounded-md border flex flex-col items-center justify-center gap-0.5 z-20 ${lane.accentBg}`}
-                    >
-                      {lane.removable ? (
+                    {/* Sticky Left Track Controls (V1 shows CapCut Mute + Cover!) */}
+                    {lane.track === 'video' ? (
+                      <div className="sticky -left-[76px] top-0 h-full w-[72px] -ml-[76px] float-left flex items-center gap-1 z-20">
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onRemoveTrackLane(lane.track as 'pip' | 'audio', lane.laneIndex);
+                            onToggleMuteVideoTrack();
                           }}
-                          title={t(lang, 'removeLane')}
-                          className="w-full h-full flex flex-col items-center justify-center gap-0.5 text-neutral-300 hover:text-rose-400 cursor-pointer"
+                          title={t(lang, 'capMuteClip')}
+                          className={`w-[34px] h-full rounded-md border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                            project.tracks.video.muted
+                              ? 'bg-rose-500/20 border-rose-400/60 text-rose-300'
+                              : 'bg-[#18161d] border-white/10 text-neutral-300 hover:text-white'
+                          }`}
                         >
-                          <X className="w-2.5 h-2.5" />
-                          <span className="text-[8px] font-mono-tabular font-bold leading-none">
-                            {lane.short}
+                          {project.tracks.video.muted ? (
+                            <VolumeX className="w-3.5 h-3.5" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                          <span className="text-[7px] font-semibold leading-none truncate max-w-[30px]">
+                            {t(lang, 'capMuteClip').split(' ')[0]}
                           </span>
                         </button>
-                      ) : (
-                        <div className="flex flex-col items-center justify-center gap-0.5 pointer-events-none">
-                          {lane.icon}
-                          <span className="text-[8px] font-mono-tabular font-bold text-neutral-200 leading-none">
-                            {lane.short}
-                          </span>
-                        </div>
-                      )}
-                    </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onCaptureCover();
+                          }}
+                          title={t(lang, 'capCover')}
+                          className="w-[34px] h-full rounded-md border border-white/15 bg-[#1b1822] overflow-hidden relative flex flex-col items-center justify-center cursor-pointer group"
+                        >
+                          {(project.coverThumbnail || clips[0]?.thumbnail) ? (
+                            <img
+                              src={project.coverThumbnail || clips[0]?.thumbnail}
+                              alt="Cover"
+                              className="absolute inset-0 w-full h-full object-cover opacity-55 group-hover:opacity-75"
+                            />
+                          ) : (
+                            <ImageIcon className="w-3 h-3 text-neutral-400 mb-2" />
+                          )}
+                          <div className="relative z-10 flex flex-col items-center justify-center drop-shadow">
+                            <Pencil className="w-2.5 h-2.5 text-white" />
+                            <span className="text-[7px] font-bold text-white leading-none mt-0.5">
+                              {t(lang, 'capCover')}
+                            </span>
+                          </div>
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className={`sticky -left-[74px] top-0 h-full w-[68px] -ml-[74px] float-left rounded-md border flex flex-col items-center justify-center gap-0.5 z-20 ${lane.accentBg}`}
+                      >
+                        {lane.removable ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onRemoveTrackLane(lane.track as 'pip' | 'audio', lane.laneIndex);
+                            }}
+                            title={t(lang, 'removeLane')}
+                            className="w-full h-full flex items-center justify-center gap-1 text-neutral-300 hover:text-rose-400 cursor-pointer"
+                          >
+                            <X className="w-2.5 h-2.5" />
+                            <span className="text-[9px] font-mono-tabular font-bold leading-none">
+                              {lane.short}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="flex items-center justify-center gap-1 pointer-events-none">
+                            {lane.icon}
+                            <span className="text-[9px] font-mono-tabular font-bold text-neutral-200 leading-none">
+                              {lane.short}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {/* Interactive Drop Zone Prompt when dragging video upward */}
                     {lane.track === 'pip' && isPipDropActive && clips.length === 0 && (
@@ -850,6 +913,16 @@ export function MobileTimeline({
                             <div className="absolute left-1.5 top-1 w-2.5 h-2.5 rotate-45 bg-[#f24957] border border-[#0c0b0e] z-10 pointer-events-none" />
                           )}
 
+                          {/* Beat markers along clip */}
+                          {clip.beats &&
+                            clip.beats.map((bOff, idx) => (
+                              <div
+                                key={idx}
+                                style={{ left: `${bOff * zoom}px` }}
+                                className="absolute bottom-1 w-2 h-2 -ml-1 rotate-45 bg-amber-400 border border-black z-20 pointer-events-none"
+                              />
+                            ))}
+
                           <div className="relative z-10 h-full px-2.5 py-0.5 flex items-center justify-between gap-1 pointer-events-none">
                             <span className="text-[10px] font-semibold text-white truncate drop-shadow">
                               {clip.kind === 'text' ? clip.text?.content || clip.name : clip.name}
@@ -920,6 +993,22 @@ export function MobileTimeline({
                       </button>
                     )}
 
+                    {/* Inline '+ Text' button in T1 */}
+                    {lane.track === 'overlay' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenAddText();
+                        }}
+                        style={{ left: `${laneEnd * zoom + (clips.length > 0 ? 8 : 4)}px` }}
+                        className="absolute top-0.5 bottom-0.5 px-2.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-300 text-[10px] font-bold inline-flex items-center gap-1 z-20 cursor-pointer active:scale-95 whitespace-nowrap"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{t(lang, 'addTextTimelineBar')}</span>
+                      </button>
+                    )}
+
                     {/* Inline '+ Audio' button directly inside EVERY Audio lane (A1, A2, A3...) */}
                     {lane.track === 'audio' && (
                       <button
@@ -933,7 +1022,7 @@ export function MobileTimeline({
                         className="absolute top-1 bottom-1 px-2.5 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/35 text-orange-300 text-[10px] font-bold inline-flex items-center gap-1 z-20 cursor-pointer active:scale-95 transition-transform whitespace-nowrap"
                       >
                         <Music className="w-3 h-3" />
-                        <span>{t(lang, 'addAudioInline')}</span>
+                        <span>{t(lang, 'addAudioTimelineBar')}</span>
                       </button>
                     )}
                   </div>
@@ -944,9 +1033,9 @@ export function MobileTimeline({
             {/* Auto-Create New Audio Track Drop Zone directly below bottom audio track */}
             {showAutoAudioDropZone && (
               <div className="h-9 relative rounded-md border border-dashed border-orange-400 bg-orange-500/18 shadow-[inset_0_0_14px_rgba(251,146,60,0.22)] transition-all">
-                <div className="sticky -left-9 top-0 h-full w-8 -ml-9 float-left rounded-md border border-orange-400/50 bg-orange-500/20 flex flex-col items-center justify-center gap-0.5 z-20 text-orange-300">
+                <div className="sticky -left-[74px] top-0 h-full w-[68px] -ml-[74px] float-left rounded-md border border-orange-400/50 bg-orange-500/20 flex items-center justify-center gap-1 z-20 text-orange-300">
                   <Plus className="w-3 h-3" />
-                  <span className="text-[8px] font-mono-tabular font-bold leading-none">
+                  <span className="text-[9px] font-mono-tabular font-bold leading-none">
                     A{audioLaneCount + 1}
                   </span>
                 </div>
@@ -962,14 +1051,14 @@ export function MobileTimeline({
           {snapEnabled && activeSnapSec !== null && (
             <div
               style={{ transform: `translateX(${activeSnapSec * zoom}px)` }}
-              className="absolute top-0 bottom-0 left-10 w-[2px] bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.95)] pointer-events-none z-40"
+              className="absolute top-0 bottom-0 left-20 w-[2px] bg-amber-400 shadow-[0_0_12px_rgba(251,191,36,0.95)] pointer-events-none z-40"
             />
           )}
 
           {/* Magnetic Draggable Red Playhead Needle */}
           <div
             style={{ transform: `translateX(${currentTime * zoom}px)` }}
-            className="absolute top-0 bottom-0 left-10 pointer-events-none z-35"
+            className="absolute top-0 bottom-0 left-20 pointer-events-none z-35"
           >
             <div
               style={{ touchAction: 'none' }}
