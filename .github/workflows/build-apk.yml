@@ -41,7 +41,7 @@ jobs:
             if [ -z "$CHANGED_FILES" ]; then
               UPDATE_TYPE="apk"
               REASON="no diff detected (fallback to apk)"
-            elif echo "$CHANGED_FILES" | grep -qE '^(android/|capacitor\.config\.|package\.json$|scripts/configure-android\.mjs$)'; then
+            elif echo "$CHANGED_FILES" | grep -qE '^(android/|capacitor\.config\.|package\.json$|scripts/configure-android\.mjs$|\.github/workflows/)'; then
               UPDATE_TYPE="apk"
               REASON="native/config/dependency file changed"
             else
@@ -50,10 +50,12 @@ jobs:
             fi
           fi
 
+          export UPDATE_TYPE REASON
+
           # Read existing version.json and compute next version fields automatically
           node -e '
             const fs = require("fs");
-            const updateType = process.env.UPDATE_TYPE;
+            const updateType = process.env.UPDATE_TYPE === "apk" ? "apk" : "ota";
             let current = {
               latest_version_code: 29,
               latest_version_name: "v2.6.19",
