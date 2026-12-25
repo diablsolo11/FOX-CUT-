@@ -1,4 +1,4 @@
-import { FilePlus2, FolderOpen, Sparkles, Trash2, X } from 'lucide-react';
+import { FilePlus2, FolderOpen, Trash2, X } from 'lucide-react';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
 
@@ -10,7 +10,6 @@ interface ProjectsModalProps {
   onClose: () => void;
   onOpenProject: (project: EditorProject) => void;
   onCreateBlank: () => void;
-  onLoadStarter: () => void;
   onDeleteProject: (id: string) => void;
 }
 
@@ -22,7 +21,6 @@ export function ProjectsModal({
   onClose,
   onOpenProject,
   onCreateBlank,
-  onLoadStarter,
   onDeleteProject,
 }: ProjectsModalProps) {
   if (!open) return null;
@@ -44,30 +42,17 @@ export function ProjectsModal({
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                onCreateBlank();
-                onClose();
-              }}
-              className="p-3 rounded-lg bg-[#1b1f29] hover:bg-[#232836] border border-white/[0.08] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <FilePlus2 className="w-4 h-4 text-[#f24957]" />
-              <span>{t(lang, 'newBlankProject')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                onLoadStarter();
-                onClose();
-              }}
-              className="p-3 rounded-lg bg-[#1b1f29] hover:bg-[#232836] border border-white/[0.08] text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors"
-            >
-              <Sparkles className="w-4 h-4 text-amber-400" />
-              <span>{t(lang, 'loadStarterProject')}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onCreateBlank();
+              onClose();
+            }}
+            className="w-full p-3 rounded-lg bg-[#d92b3a] hover:bg-[#ec3a49] text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition-colors"
+          >
+            <FilePlus2 className="w-4 h-4" />
+            <span>{t(lang, 'newBlankProject')}</span>
+          </button>
 
           <div className="space-y-2 max-h-[280px] overflow-y-auto">
             {projects.map((p) => {

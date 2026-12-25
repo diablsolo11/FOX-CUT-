@@ -5,7 +5,7 @@ export interface SpeechRegion {
 
 export interface ExtractedVideoAudio {
   audioBase64: string;
-  mimeType: 'audio/wav';
+  mimeType: string;
   durationSec: number;
   speechRegions: SpeechRegion[];
 }
@@ -16,8 +16,8 @@ export interface TimedCaptionChunk {
   duration: number;
 }
 
-const TARGET_SAMPLE_RATE = 16000;
 const MAX_TRANSCRIBE_SECONDS = 180;
+const MAX_RAW_FALLBACK_BYTES = 16 * 1024 * 1024; // 16 MB raw video/audio direct upload fallback
 
 function writeAscii(view: DataView, offset: number, str: string) {
   for (let i = 0; i < str.length; i++) {
@@ -35,13 +35,13 @@ function encodeMono16BitWav(samples: Float32Array, sampleRate: number): Uint8Arr
   view.setUint32(4, 36 + dataSize, true);
   writeAscii(view, 8, 'WAVE');
   writeAscii(view, 12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true); // byte rate
-  view.setUint16(32, 2, true); // block align
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
   writeAscii(view, 36, 'data');
   view.setUint32(40, dataSize, true);
 
@@ -65,11 +65,50 @@ function uint8ToBase64(bytes: Uint8Array): string {
 }
 
 /**
- * Energy-based Voice Activity Detection on 16kHz mono audio to find spoken windows
- * so subtitles synchronize tightly with actual speech and skip silences.
+ * Safe phase-aware stereo-to-mono downmix:
+ * Prevents voice cancellation on inverted-phase stereo phone/social videos.
+ */
+function downmixToMono(decoded: AudioBuffer): Float32Array {
+  const len = decoded.length;
+  const ch0 = decoded.getChannelData(0);
+  if (decoded.numberOfChannels < 2) {
+    return new Float32Array(ch0);
+  }
+  const ch1 = decoded.getChannelData(1);
+
+  // Measure energy of L, R, and L+R on a sample stride to detect phase inversion
+  const step = Math.max(1, Math.floor(len / 8000));
+  let sumL = 0;
+  let sumR = 0;
+  let sumMid = 0;
+  for (let i = 0; i < len; i += step) {
+    const l = ch0[i];
+    const r = ch1[i];
+    const m = 0.5 * (l + r);
+    sumL += l * l;
+    sumR += r * r;
+    sumMid += m * m;
+  }
+
+  const out = new Float32Array(len);
+  const maxChan = Math.max(sumL, sumR);
+  if (maxChan > 0 && sumMid < maxChan * 0.25) {
+    // Phase-inverted stereo or single-channel mic: pick the louder channel directly!
+    const src = sumL >= sumR ? ch0 : ch1;
+    out.set(src);
+  } else {
+    for (let i = 0; i < len; i++) {
+      out[i] = 0.5 * (ch0[i] + ch1[i]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Energy-based Voice Activity Detection to align plain transcripts to spoken bursts.
  */
 function detectSpeechRegions(samples: Float32Array, sampleRate: number): SpeechRegion[] {
-  const frameSize = Math.round(sampleRate * 0.025); // 25ms
+  const frameSize = Math.round(sampleRate * 0.025);
   const frameCount = Math.floor(samples.length / frameSize);
   const totalSec = samples.length / sampleRate;
   if (frameCount <= 0) return totalSec > 0 ? [{ start: 0, end: totalSec }] : [];
@@ -92,10 +131,10 @@ function detectSpeechRegions(samples: Float32Array, sampleRate: number): SpeechR
   }
 
   sortedRms.sort();
-  const noiseFloor = sortedRms[Math.floor(frameCount * 0.2)] || 0.002;
-  const speechThreshold = Math.max(noiseFloor * 2.4, maxRms * 0.085, 0.008);
+  const noiseFloor = sortedRms[Math.floor(frameCount * 0.2)] || 0.001;
+  const speechThreshold = Math.max(noiseFloor * 2.1, maxRms * 0.075, 0.005);
 
-  const hangoverFrames = Math.round(0.28 / 0.025); // 280ms hangover
+  const hangoverFrames = Math.round(0.28 / 0.025);
   const active = new Uint8Array(frameCount);
   let hang = 0;
   for (let f = 0; f < frameCount; f++) {
@@ -118,7 +157,7 @@ function detectSpeechRegions(samples: Float32Array, sampleRate: number): SpeechR
     } else if (!active[f] && inSpeech) {
       inSpeech = false;
       const regionEnd = Math.min(totalSec, f * 0.025);
-      if (regionEnd - regionStart >= 0.18) {
+      if (regionEnd - regionStart >= 0.16) {
         rawRegions.push({ start: regionStart, end: regionEnd });
       }
     }
@@ -131,7 +170,6 @@ function detectSpeechRegions(samples: Float32Array, sampleRate: number): SpeechR
     return [{ start: 0, end: totalSec }];
   }
 
-  // Merge regions separated by very short pauses (< 0.25s)
   const merged: SpeechRegion[] = [rawRegions[0]];
   for (let i = 1; i < rawRegions.length; i++) {
     const prev = merged[merged.length - 1];
@@ -146,25 +184,55 @@ function detectSpeechRegions(samples: Float32Array, sampleRate: number): SpeechR
   return merged;
 }
 
+function guessMediaMime(rawType: string | null | undefined, fileName?: string): string {
+  const lower = (rawType || '').split(';')[0].trim().toLowerCase();
+  if (lower.startsWith('video/') || lower.startsWith('audio/')) return lower;
+  const name = (fileName || '').toLowerCase();
+  if (name.endsWith('.webm')) return 'video/webm';
+  if (name.endsWith('.mov')) return 'video/quicktime';
+  if (name.endsWith('.mp3')) return 'audio/mpeg';
+  if (name.endsWith('.wav')) return 'audio/wav';
+  if (name.endsWith('.m4a')) return 'audio/mp4';
+  if (name.endsWith('.ogg')) return 'audio/ogg';
+  return 'video/mp4';
+}
+
 async function decodeAndPrepareAudio(
   arrayBuffer: ArrayBuffer,
+  fallbackMime: string,
   options?: { trimStart?: number; duration?: number; speed?: number }
 ): Promise<ExtractedVideoAudio> {
   const AudioCtx =
     window.AudioContext ||
     (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
-  let decoded: AudioBuffer;
+  let decoded: AudioBuffer | null = null;
   try {
     decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
   } catch {
-    throw new Error('NO_AUDIO_TRACK');
+    decoded = null;
   } finally {
     void ctx.close().catch(() => {});
   }
 
+  // Fallback: if the browser Web Audio decoder can't decode this phone video container/codec
+  // directly (e.g., HEVC/MOV/AAC-HE), send the raw media directly to Gemini server-side!
+  if (!decoded) {
+    if (arrayBuffer.byteLength > 0 && arrayBuffer.byteLength <= MAX_RAW_FALLBACK_BYTES) {
+      const rawBytes = new Uint8Array(arrayBuffer);
+      const dur = Math.max(1, options?.duration ?? 30);
+      return {
+        audioBase64: uint8ToBase64(rawBytes),
+        mimeType: fallbackMime,
+        durationSec: Number(dur.toFixed(2)),
+        speechRegions: [{ start: 0, end: dur }],
+      };
+    }
+    throw new Error('NO_AUDIO_TRACK');
+  }
+
   const speed = Math.max(0.25, Math.min(4, options?.speed ?? 1));
-  const trimStart = Math.max(0, Math.min(decoded.duration - 0.1, options?.trimStart ?? 0));
+  const trimStart = Math.max(0, Math.min(Math.max(0, decoded.duration - 0.1), options?.trimStart ?? 0));
   const availableSrcDur = Math.max(0.1, decoded.duration - trimStart);
   const requestedTimelineDur = options?.duration
     ? Math.min(options.duration, availableSrcDur / speed)
@@ -172,44 +240,79 @@ async function decodeAndPrepareAudio(
   const timelineDur = Math.min(MAX_TRANSCRIBE_SECONDS, Math.max(0.25, requestedTimelineDur));
   const srcSliceDur = Math.min(availableSrcDur, timelineDur * speed);
 
-  const targetFrames = Math.max(1600, Math.ceil(timelineDur * TARGET_SAMPLE_RATE));
-  const offline = new OfflineAudioContext(1, targetFrames, TARGET_SAMPLE_RATE);
+  // Use 16kHz for <= 90s clips, 12kHz for longer clips (still full speech clarity, 25% smaller)
+  const targetSampleRate = timelineDur > 90 ? 12000 : 16000;
+
+  // Phase-safe mono downmix into a fresh 1-channel buffer before resampling
+  const monoSource = downmixToMono(decoded);
+  const monoBuffer = new AudioBuffer({
+    length: monoSource.length,
+    numberOfChannels: 1,
+    sampleRate: decoded.sampleRate,
+  });
+  monoBuffer.getChannelData(0).set(monoSource);
+
+  const targetFrames = Math.max(1600, Math.ceil(timelineDur * targetSampleRate));
+  const offline = new OfflineAudioContext(1, targetFrames, targetSampleRate);
 
   const srcNode = offline.createBufferSource();
-  srcNode.buffer = decoded;
+  srcNode.buffer = monoBuffer;
   srcNode.playbackRate.value = speed;
 
-  // Mild high-pass filter (75Hz) to strip wind/handling rumble before transcription
+  // Voice-clarity front-end: remove low wind rumble + gentle vocal presence lift
   const hpf = offline.createBiquadFilter();
   hpf.type = 'highpass';
-  hpf.frequency.value = 75;
+  hpf.frequency.value = 70;
   hpf.Q.value = 0.7;
 
+  const presence = offline.createBiquadFilter();
+  presence.type = 'peaking';
+  presence.frequency.value = 2600;
+  presence.Q.value = 0.9;
+  presence.gain.value = 3.0;
+
   srcNode.connect(hpf);
-  hpf.connect(offline.destination);
+  hpf.connect(presence);
+  presence.connect(offline.destination);
   srcNode.start(0, trimStart, srcSliceDur);
 
   const rendered = await offline.startRendering();
   const mono = rendered.getChannelData(0);
 
-  // Check peak energy & normalize gently to -1dBFS for crisp ASR accuracy
+  // Measure peak + RMS; only reject genuinely dead-silent audio (not quiet phone recordings!)
   let peak = 0;
+  let sumSq = 0;
   for (let i = 0; i < mono.length; i++) {
     const a = Math.abs(mono[i]);
     if (a > peak) peak = a;
+    sumSq += mono[i] * mono[i];
   }
-  if (peak < 0.0015) {
+  const rms = Math.sqrt(sumSq / Math.max(1, mono.length));
+
+  if (peak < 0.0001) {
+    // If decoded PCM came out zeroed (can happen on certain WebView codecs), try raw media fallback!
+    if (arrayBuffer.byteLength > 0 && arrayBuffer.byteLength <= MAX_RAW_FALLBACK_BYTES) {
+      return {
+        audioBase64: uint8ToBase64(new Uint8Array(arrayBuffer)),
+        mimeType: fallbackMime,
+        durationSec: Number(timelineDur.toFixed(2)),
+        speechRegions: [{ start: 0, end: timelineDur }],
+      };
+    }
     throw new Error('SILENT_AUDIO');
   }
 
+  // Broadcast auto-leveling: boost quiet recordings up to -1 dBFS with smooth soft-clipping
   const normalized = new Float32Array(mono.length);
-  const gain = peak > 0 ? Math.min(6, 0.88 / peak) : 1;
+  const rmsTargetGain = rms > 0 ? 0.16 / rms : 1;
+  const peakSafeGain = 0.92 / peak;
+  const gain = Math.max(1, Math.min(28, Math.max(peakSafeGain, Math.min(rmsTargetGain, peakSafeGain * 2.5))));
   for (let i = 0; i < mono.length; i++) {
-    normalized[i] = Math.max(-1, Math.min(1, mono[i] * gain));
+    normalized[i] = Math.tanh(mono[i] * gain);
   }
 
-  const speechRegions = detectSpeechRegions(normalized, TARGET_SAMPLE_RATE);
-  const wavBytes = encodeMono16BitWav(normalized, TARGET_SAMPLE_RATE);
+  const speechRegions = detectSpeechRegions(normalized, targetSampleRate);
+  const wavBytes = encodeMono16BitWav(normalized, targetSampleRate);
   const audioBase64 = uint8ToBase64(wavBytes);
 
   return {
@@ -222,7 +325,8 @@ async function decodeAndPrepareAudio(
 
 /**
  * Extract the audio track from any video or audio clip URL (blob: or http:)
- * into compact 16kHz mono WAV + detected spoken speech windows.
+ * into compact 16kHz/12kHz mono WAV + detected spoken speech windows,
+ * with automatic raw video fallback if browser decoding isn't supported.
  */
 export async function extractAudioFromMediaUrl(
   src: string,
@@ -232,8 +336,9 @@ export async function extractAudioFromMediaUrl(
   if (!resp.ok) {
     throw new Error('MEDIA_FETCH_FAILED');
   }
+  const contentType = resp.headers.get('content-type');
   const arrayBuffer = await resp.arrayBuffer();
-  return decodeAndPrepareAudio(arrayBuffer, options);
+  return decodeAndPrepareAudio(arrayBuffer, guessMediaMime(contentType), options);
 }
 
 /**
@@ -241,7 +346,7 @@ export async function extractAudioFromMediaUrl(
  */
 export async function extractAudioFromFile(file: File): Promise<ExtractedVideoAudio> {
   const arrayBuffer = await file.arrayBuffer();
-  return decodeAndPrepareAudio(arrayBuffer);
+  return decodeAndPrepareAudio(arrayBuffer, guessMediaMime(file.type, file.name));
 }
 
 /**
@@ -281,7 +386,6 @@ export function alignTranscriptToSpeechRegions(
   const weights = phrases.map((p) => Math.max(4, p.replace(/\s+/g, '').length));
   const totalWeight = weights.reduce((a, b) => a + b, 0);
 
-  // Helper: map spoken offset [0..totalSpeechSec] onto actual clip time (skipping silences)
   const spokenOffsetToClipTime = (offset: number): number => {
     let remaining = Math.max(0, Math.min(totalSpeechSec, offset));
     for (const r of regions) {
@@ -313,7 +417,6 @@ export function alignTranscriptToSpeechRegions(
     });
   }
 
-  // Ensure strictly non-overlapping sequential captions
   for (let i = 0; i < chunks.length - 1; i++) {
     const nextStart = chunks[i + 1].start;
     if (chunks[i].start + chunks[i].duration > nextStart - 0.04) {

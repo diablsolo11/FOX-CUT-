@@ -12,7 +12,6 @@ import { TopBar } from './components/TopBar';
 import {
   createBaseClip,
   createBlankProject,
-  createStarterProject,
   STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
   TEXT_PRESET_TEMPLATES,
@@ -59,32 +58,40 @@ function normalizeProject(p: EditorProject): EditorProject {
   };
 }
 
-function loadSavedProjects(lang: Language): EditorProject[] {
+function loadSavedProjects(): EditorProject[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as EditorProject[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(normalizeProject);
+      if (Array.isArray(parsed)) {
+        const cleaned = parsed
+          .filter((p) => p && typeof p.id === 'string' && !p.id.startsWith('proj-starter-'))
+          .map(normalizeProject);
+        if (cleaned.length !== parsed.length) {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+        }
+        return cleaned;
       }
     }
   } catch {
     // ignore storage errors
   }
-  return [createStarterProject(lang)];
+  return [];
 }
 
 export default function App() {
   const [lang, setLang] = useState<Language>('ar');
-  const [savedProjects, setSavedProjects] = useState<EditorProject[]>(() => loadSavedProjects('ar'));
-  const [project, setProject] = useState<EditorProject>(() => loadSavedProjects('ar')[0]);
+  const [savedProjects, setSavedProjects] = useState<EditorProject[]>(() => loadSavedProjects());
+  const [project, setProject] = useState<EditorProject>(
+    () => loadSavedProjects()[0] || createBlankProject('ar')
+  );
 
   const [historyPast, setHistoryPast] = useState<EditorProject[]>([]);
   const [historyFuture, setHistoryFuture] = useState<EditorProject[]>([]);
 
   const [activeTab, setActiveTab] = useState<SidebarTab>('media');
   const [uploadedAssets, setUploadedAssets] = useState<MediaAsset[]>([]);
-  const [selectedClipId, setSelectedClipId] = useState<string | null>('clip-v1');
+  const [selectedClipId, setSelectedClipId] = useState<string | null>(null);
 
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -131,8 +138,9 @@ export default function App() {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
 
-  // Autosave current project to localStorage list (excluding ephemeral blob: URLs only if needed; keep full state for session)
+  // Autosave active project to localStorage once the user opens/edits in studio
   useEffect(() => {
+    if (appView !== 'editor' && project.clips.length === 0) return;
     setSavedProjects((prev) => {
       const idx = prev.findIndex((p) => p.id === project.id);
       const updatedProject = { ...project, updatedAt: Date.now() };
@@ -147,7 +155,7 @@ export default function App() {
       }
       return next;
     });
-  }, [project]);
+  }, [project, appView]);
 
   // Preload images and videos referenced by starter assets and active project clips
   useEffect(() => {
@@ -996,17 +1004,6 @@ export default function App() {
     [commitProject]
   );
 
-  const handleLoadStarter = useCallback(() => {
-    stopPlayback();
-    const starter = createStarterProject(lang);
-    setProject(starter);
-    setHistoryPast([]);
-    setHistoryFuture([]);
-    setCurrentTime(0);
-    setSelectedClipId(starter.clips[0]?.id || null);
-    setAppView('editor');
-  }, [lang, stopPlayback]);
-
   const handleCreateBlank = useCallback(
     (aspectRatio?: AspectRatio) => {
       stopPlayback();
@@ -1162,7 +1159,6 @@ export default function App() {
             setSelectedClipId(p.clips[0]?.id || null);
             setAppView('editor');
           }}
-          onOpenStarterProject={handleLoadStarter}
           onDeleteProject={(id) => {
             setSavedProjects((prev) => {
               const next = prev.filter((p) => p.id !== id);
@@ -1171,8 +1167,8 @@ export default function App() {
               } catch {
                 // ignore
               }
-              if (id === project.id && next[0]) {
-                setProject(next[0]);
+              if (id === project.id) {
+                setProject(next[0] || createBlankProject(lang));
               }
               return next;
             });
@@ -1249,7 +1245,6 @@ export default function App() {
             }}
             onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
             onOpenProjects={() => setShowProjects(true)}
-            onLoadStarter={handleLoadStarter}
             onOpenShortcuts={() => setShowShortcuts(true)}
             onSwitchToMobile={() => setLayoutMode('mobile')}
             onOpenExport={() => {
@@ -1375,7 +1370,6 @@ export default function App() {
           setSelectedClipId(p.clips[0]?.id || null);
         }}
         onCreateBlank={handleCreateBlank}
-        onLoadStarter={handleLoadStarter}
         onDeleteProject={(id) => {
           setSavedProjects((prev) => {
             const next = prev.filter((p) => p.id !== id);
@@ -1384,8 +1378,8 @@ export default function App() {
             } catch {
               // ignore
             }
-            if (id === project.id && next[0]) {
-              setProject(next[0]);
+            if (id === project.id) {
+              setProject(next[0] || createBlankProject(lang));
             }
             return next;
           });

@@ -6,7 +6,6 @@ import {
   Monitor,
   Play,
   Plus,
-  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -25,7 +24,6 @@ interface HomeScreenProps {
   onCreateNewProject: (aspectRatio: AspectRatio) => void;
   onCreateProjectWithFiles: (files: FileList | null, aspectRatio: AspectRatio) => void;
   onOpenProject: (project: EditorProject) => void;
-  onOpenStarterProject: () => void;
   onDeleteProject: (id: string) => void;
   onRequestStoragePermission: () => Promise<boolean>;
 }
@@ -39,7 +37,6 @@ export function HomeScreen({
   onCreateNewProject,
   onCreateProjectWithFiles,
   onOpenProject,
-  onOpenStarterProject,
   onDeleteProject,
   onRequestStoragePermission,
 }: HomeScreenProps) {
@@ -162,30 +159,6 @@ export function HomeScreen({
             </div>
           </section>
 
-          {/* Quick Action: Starter Cinematic Demo */}
-          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#151319] border border-white/[0.08]">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-[#d92b3a]/16 text-[#f24957] flex items-center justify-center shrink-0">
-                <Sparkles className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-white truncate">
-                  {t(lang, 'loadStarterProject')}
-                </div>
-                <div className="text-xs text-neutral-400 truncate">
-                  {t(lang, 'homeDemoHint')}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenStarterProject}
-              className="min-h-[42px] px-4 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold shrink-0 cursor-pointer active:scale-95 transition-transform"
-            >
-              {t(lang, 'openProject')}
-            </button>
-          </div>
-
           {/* Saved Projects List */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
@@ -251,19 +224,17 @@ export function HomeScreen({
                         </div>
                       </div>
 
-                      {projects.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteProject(p.id);
-                          }}
-                          title={t(lang, 'deleteProject')}
-                          className="w-10 h-10 rounded-xl flex items-center justify-center text-neutral-500 hover:text-rose-400 hover:bg-rose-500/15 shrink-0 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteProject(p.id);
+                        }}
+                        title={t(lang, 'deleteProject')}
+                        className="w-10 h-10 rounded-xl flex items-center justify-center text-neutral-500 hover:text-rose-400 hover:bg-rose-500/15 shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   );
                 })}

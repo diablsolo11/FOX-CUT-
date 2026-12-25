@@ -8,7 +8,6 @@ interface TopBarProps {
   onGoHome: () => void;
   onToggleLang: () => void;
   onOpenProjects: () => void;
-  onLoadStarter: () => void;
   onOpenShortcuts: () => void;
   onSwitchToMobile: () => void;
   onOpenExport: () => void;
@@ -19,7 +18,6 @@ export function TopBar({
   onGoHome,
   onToggleLang,
   onOpenProjects,
-  onLoadStarter,
   onOpenShortcuts,
   onSwitchToMobile,
   onOpenExport,
@@ -46,13 +44,6 @@ export function TopBar({
           className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
         >
           {t(lang, 'navProjects')}
-        </button>
-        <button
-          type="button"
-          onClick={onLoadStarter}
-          className="hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer py-1"
-        >
-          {t(lang, 'navStarter')}
         </button>
         <button
           type="button"

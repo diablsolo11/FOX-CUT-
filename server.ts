@@ -10,6 +10,16 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+// Shared Gemini client (multimodal audio/video + structured JSON timestamps)
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: {
+    headers: {
+      'User-Agent': 'aistudio-build',
+    },
+  },
+});
+
 // Dedicated module-scope v1beta client for Gemini 3.5 Audio Transcription
 const audioAi = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -21,7 +31,7 @@ const audioAi = new GoogleGenAI({
   },
 });
 
-const ALLOWED_AUDIO_MIMES = new Set([
+const ALLOWED_MEDIA_MIMES = new Set([
   'audio/wav',
   'audio/wave',
   'audio/x-wav',
@@ -32,52 +42,17 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/mp4',
   'audio/m4a',
   'audio/aac',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/3gpp',
+  'video/x-matroska',
 ]);
 
-interface ParsedSegment {
+interface CaptionSegmentResult {
   start: number;
   end: number;
   text: string;
-}
-
-function parseTimestampToSeconds(raw: string): number {
-  const parts = raw.trim().split(':').map((p) => Number(p));
-  if (parts.some((n) => !Number.isFinite(n))) return 0;
-  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-  if (parts.length === 2) return parts[0] * 60 + parts[1];
-  return parts[0] || 0;
-}
-
-function parseTimestampedTranscript(rawText: string, maxDurationSec: number): ParsedSegment[] {
-  const lines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const segments: ParsedSegment[] = [];
-  const lineRegex =
-    /^\[?\s*(\d{1,2}:\d{2}(?:\.\d+)?)\s*(?:[-–—>]+|to)\s*(\d{1,2}:\d{2}(?:\.\d+)?)\s*\]?[:\s-]*(.+)$/i;
-
-  for (const line of lines) {
-    const match = line.match(lineRegex);
-    if (!match) continue;
-    const start = Math.max(0, parseTimestampToSeconds(match[1]));
-    let end = parseTimestampToSeconds(match[2]);
-    const text = match[3].trim();
-    if (!text) continue;
-    if (maxDurationSec > 0) {
-      end = Math.min(maxDurationSec, end);
-    }
-    if (end <= start + 0.15) {
-      end = start + Math.max(1.2, Math.min(4.0, text.split(/\s+/).length * 0.45));
-    }
-    segments.push({
-      start: Number(start.toFixed(2)),
-      end: Number(end.toFixed(2)),
-      text,
-    });
-  }
-  return segments;
 }
 
 async function runWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
@@ -99,24 +74,86 @@ async function runWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T>
 function buildLanguageHint(language: string): string {
   switch (language) {
     case 'ar-DZ':
-      return 'The speech is in Algerian Arabic (Darija / العربية الجزائرية) possibly mixed with Arabic or French words. Transcribe faithfully in natural Arabic script.';
+      return 'The speaker is speaking Algerian Arabic (Darija / العربية الجزائرية), possibly mixed with Arabic or French words. Write faithfully in natural Arabic script.';
     case 'ar-SA':
-      return 'The speech is in Arabic (العربية الفصحى). Transcribe accurately in Arabic script.';
+      return 'The speaker is speaking Arabic (العربية الفصحى). Write faithfully in Arabic script.';
     case 'ar-EG':
-      return 'The speech is in Egyptian Arabic (العربية المصرية). Transcribe accurately in Arabic script.';
+      return 'The speaker is speaking Egyptian Arabic (العربية المصرية). Write faithfully in Arabic script.';
     case 'fr-FR':
-      return 'The speech is in French. Transcribe accurately in French.';
+      return 'The speaker is speaking French. Write faithfully in French.';
     case 'en-US':
     case 'en-GB':
-      return 'The speech is in English. Transcribe accurately in English.';
+      return 'The speaker is speaking English. Write faithfully in English.';
     default:
-      return 'Auto-detect the spoken language(s) (Arabic, Algerian Darija, English, French, etc.) and transcribe faithfully in the original spoken language.';
+      return 'Auto-detect the spoken language(s) (Algerian Darija, Arabic, English, French, or mixed) and transcribe every word in the exact original language spoken.';
   }
+}
+
+function sanitizeSegments(
+  rawSegments: unknown,
+  maxDurationSec: number
+): CaptionSegmentResult[] {
+  if (!Array.isArray(rawSegments)) return [];
+  const cleaned: CaptionSegmentResult[] = [];
+  for (const item of rawSegments) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as { start?: unknown; end?: unknown; text?: unknown };
+    const text = typeof obj.text === 'string' ? obj.text.replace(/\s+/g, ' ').trim() : '';
+    if (!text) continue;
+    const rawStart = Number(obj.start);
+    const rawEnd = Number(obj.end);
+    const start = Number.isFinite(rawStart) ? Math.max(0, rawStart) : 0;
+    let end = Number.isFinite(rawEnd) ? rawEnd : start + Math.max(1.2, text.split(' ').length * 0.45);
+    if (maxDurationSec > 0) {
+      end = Math.min(maxDurationSec, end);
+    }
+    if (end <= start + 0.15) {
+      end = start + Math.max(0.8, Math.min(4.0, text.split(' ').length * 0.45));
+    }
+    cleaned.push({
+      start: Number(start.toFixed(2)),
+      end: Number(end.toFixed(2)),
+      text,
+    });
+  }
+  cleaned.sort((a, b) => a.start - b.start);
+  return cleaned;
+}
+
+function extractTextFromInteraction(interaction: {
+  output_text?: string | null;
+  steps?: ReadonlyArray<unknown> | null;
+}): string {
+  if (typeof interaction.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (Array.isArray(interaction.steps)) {
+    const parts: string[] = [];
+    for (const step of interaction.steps) {
+      if (step && typeof step === 'object' && 'content' in step) {
+        const content = (step as { content?: unknown }).content;
+        if (Array.isArray(content)) {
+          for (const block of content) {
+            if (
+              block &&
+              typeof block === 'object' &&
+              (block as { type?: unknown }).type === 'text' &&
+              typeof (block as { text?: unknown }).text === 'string'
+            ) {
+              parts.push((block as { text: string }).text);
+            }
+          }
+        }
+      }
+    }
+    return parts.join(' ').trim();
+  }
+  return '';
 }
 
 async function createApp() {
   const app = express();
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '30mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -143,67 +180,129 @@ async function createApp() {
       };
 
       if (typeof audioBase64 !== 'string' || audioBase64.length < 64) {
-        return res.status(400).json({ error: 'Invalid or empty audio payload.' });
+        return res.status(400).json({ error: 'Invalid or empty media payload.' });
       }
-      if (audioBase64.length > 22 * 1024 * 1024) {
-        return res.status(413).json({ error: 'Audio clip is too long for single-pass transcription.' });
+      if (audioBase64.length > 26 * 1024 * 1024) {
+        return res.status(413).json({ error: 'Media clip is too large for single-pass transcription.' });
       }
 
       const normalizedMime =
-        typeof mimeType === 'string' && ALLOWED_AUDIO_MIMES.has(mimeType.toLowerCase())
+        typeof mimeType === 'string' && ALLOWED_MEDIA_MIMES.has(mimeType.toLowerCase())
           ? mimeType.toLowerCase()
           : 'audio/wav';
+      const isVideoInput = normalizedMime.startsWith('video/');
       const safeLang = typeof language === 'string' ? language : 'auto';
       const safeDuration =
         typeof durationSec === 'number' && Number.isFinite(durationSec) && durationSec > 0
           ? durationSec
           : 0;
-
       const langHint = buildLanguageHint(safeLang);
-      const prompt = [
-        'Transcribe all spoken words from this video audio accurately for video subtitles.',
-        langHint,
-        'Format each short spoken phrase (3 to 7 words) on its own line with exact timestamps like:',
-        '[00:00.0 - 00:02.4] First phrase here',
-        '[00:02.5 - 00:05.1] Next phrase here',
-        'Do not add commentary, headers, markdown fences, or translations. If there is no speech, return an empty string.',
-      ].join('\n');
 
-      const interaction = await runWithRetry(() =>
-        audioAi.interactions.create({
-          model: 'gemini-3.5-transcribe',
-          input: [
-            {
-              type: 'audio',
-              data: audioBase64,
-              mime_type: normalizedMime,
-            },
-            {
+      let transcript = '';
+      let segments: CaptionSegmentResult[] = [];
+
+      // Stage 1: Gemini Helium multimodal transcription with exact JSON subtitle timestamps
+      // Works reliably on BOTH audio/wav AND raw video/mp4, even with background music or noise
+      try {
+        const prompt = [
+          'Listen VERY carefully to the entire audio track and transcribe EVERY spoken word, voiceover, dialogue, or vocal phrase into short video subtitle segments (3 to 6 words per segment).',
+          langHint,
+          'Even if there is background music, sound effects, quiet speech, or fast talking, transcribe all audible speech accurately with exact start and end timestamps in seconds.',
+          'Do NOT translate unless spoken in that language. Return JSON matching the schema.',
+        ].join(' ');
+
+        const heliumInteraction = await runWithRetry(() =>
+          ai.interactions.create({
+            model: 'gemini-helium',
+            input: [
+              isVideoInput
+                ? { type: 'video', data: audioBase64, mime_type: normalizedMime }
+                : { type: 'audio', data: audioBase64, mime_type: normalizedMime },
+              { type: 'text', text: prompt },
+            ],
+            generation_config: { thinking_level: 'low' },
+            response_format: {
               type: 'text',
-              text: prompt,
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  transcript: {
+                    type: 'string',
+                    description: 'Full verbatim spoken transcript.',
+                  },
+                  segments: {
+                    type: 'array',
+                    description: 'Chronological timed subtitle segments.',
+                    items: {
+                      type: 'object',
+                      properties: {
+                        start: { type: 'number', description: 'Start time in seconds.' },
+                        end: { type: 'number', description: 'End time in seconds.' },
+                        text: { type: 'string', description: 'Short spoken subtitle phrase.' },
+                      },
+                      required: ['start', 'end', 'text'],
+                    },
+                  },
+                },
+                required: ['transcript', 'segments'],
+              },
             },
-          ],
-          store: false,
-        })
-      );
+            store: false,
+          })
+        );
 
-      const rawOutput = (interaction.output_text ?? '').trim();
-      const cleanedRaw = rawOutput
-        .replace(/^```[\w-]*\n?/g, '')
-        .replace(/\n?```$/g, '')
-        .trim();
+        const rawJson = extractTextFromInteraction(heliumInteraction)
+          .replace(/^```json\s*/i, '')
+          .replace(/^```\s*/i, '')
+          .replace(/\s*```$/i, '')
+          .trim();
 
-      const segments = parseTimestampedTranscript(cleanedRaw, safeDuration);
-      const plainTranscript =
-        segments.length > 0
-          ? segments.map((s) => s.text).join(' ')
-          : cleanedRaw
-              .replace(/\[?\d{1,2}:\d{2}(?:\.\d+)?(?:\s*[-–—>]+\s*\d{1,2}:\d{2}(?:\.\d+)?)?\]?[:\s-]*/g, '')
-              .replace(/\s+/g, ' ')
-              .trim();
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson) as {
+            transcript?: unknown;
+            segments?: unknown;
+          };
+          segments = sanitizeSegments(parsed.segments, safeDuration);
+          transcript =
+            typeof parsed.transcript === 'string'
+              ? parsed.transcript.replace(/\s+/g, ' ').trim()
+              : segments.map((s) => s.text).join(' ');
+          if (!transcript && segments.length > 0) {
+            transcript = segments.map((s) => s.text).join(' ');
+          }
+        }
+      } catch (stage1Err) {
+        console.warn('[/api/transcribe-video] Stage 1 fallback triggered:', stage1Err);
+      }
+
+      // Stage 2: Dedicated Gemini 3.5 Transcribe ASR fallback if Stage 1 returned empty on audio
+      if (!transcript && segments.length === 0 && !isVideoInput) {
+        const asrInteraction = await runWithRetry(() =>
+          audioAi.interactions.create({
+            model: 'gemini-3.5-transcribe',
+            input: [
+              {
+                type: 'audio',
+                data: audioBase64,
+                mime_type: normalizedMime,
+              },
+              {
+                type: 'text',
+                text: `Transcribe all speech in this audio accurately. ${langHint}`,
+              },
+            ],
+            store: false,
+          })
+        );
+
+        transcript = extractTextFromInteraction(asrInteraction)
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
 
       return res.json({
-        transcript: plainTranscript,
+        transcript,
         segments,
       });
     } catch (err) {
