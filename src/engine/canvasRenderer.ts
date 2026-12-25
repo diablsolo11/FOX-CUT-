@@ -33,6 +33,8 @@ function easeOutBounce(t: number): number {
   return n1 * (x - 2.625 / d1) * (x - 2.625 / d1) + 0.984375;
 }
 
+const FILTER_PRESET_MAP = new Map(FILTER_PRESETS.map((f) => [f.id, f]));
+
 function buildFilterString(clip: TimelineClip): {
   filter: string;
   tintColor?: string;
@@ -42,7 +44,7 @@ function buildFilterString(clip: TimelineClip): {
 } {
   const adj = clip.adjustments;
   const preset =
-    clip.filterId === 'none' ? undefined : FILTER_PRESETS.find((f) => f.id === clip.filterId);
+    clip.filterId === 'none' ? undefined : FILTER_PRESET_MAP.get(clip.filterId);
 
   // Fast path: skip array allocation when untouched
   const retouch = clip.retouch || 0;
@@ -59,7 +61,8 @@ function buildFilterString(clip: TimelineClip): {
     retouch === 0 &&
     !isHd &&
     fxId !== 'noir-grain' &&
-    fxId !== 'soft-focus'
+    fxId !== 'soft-focus' &&
+    fxId !== 'duotone-red'
   ) {
     return {
       filter: 'none',
@@ -76,9 +79,9 @@ function buildFilterString(clip: TimelineClip): {
     parts.push(preset.cssFilter);
   }
 
-  const brightnessVal = 1 + adj.brightness / 100 + (retouch * 0.0014);
-  const contrastVal = 1 + adj.contrast / 100 + (isHd ? 0.14 : 0) - (retouch * 0.0008);
-  const saturateVal = 1 + adj.saturation / 100 + (isHd ? 0.12 : 0) + (retouch * 0.0006);
+  const brightnessVal = 1 + adj.brightness / 100 + (retouch * 0.0014) + (isHd ? 0.03 : 0);
+  const contrastVal = 1 + adj.contrast / 100 + (isHd ? 0.18 : 0) - (retouch * 0.0008);
+  const saturateVal = 1 + adj.saturation / 100 + (isHd ? 0.14 : 0) + (retouch * 0.0006);
 
   if (Math.abs(brightnessVal - 1) > 0.01) parts.push(`brightness(${brightnessVal.toFixed(2)})`);
   if (Math.abs(contrastVal - 1) > 0.01) parts.push(`contrast(${Math.max(0.2, contrastVal).toFixed(2)})`);
@@ -89,6 +92,7 @@ function buildFilterString(clip: TimelineClip): {
   const totalBlur = adj.blur + (retouch > 20 ? retouch * 0.012 : 0) + (fxId === 'soft-focus' ? 2.2 : 0);
   if (totalBlur > 0.05) parts.push(`blur(${totalBlur.toFixed(1)}px)`);
   if (fxId === 'noir-grain') parts.push('grayscale(1) contrast(1.22)');
+  if (fxId === 'duotone-red') parts.push('grayscale(1) contrast(1.24)');
 
   return {
     filter: parts.length > 0 ? parts.join(' ') : 'none',
@@ -97,6 +101,136 @@ function buildFilterString(clip: TimelineClip): {
     vignette: adj.vignette || 0,
     fade: adj.fade || 0,
   };
+}
+
+function getCroppedSourceRect(srcW: number, srcH: number, crop?: TimelineClip['crop']) {
+  if (!crop) return { sx: 0, sy: 0, sw: srcW, sh: srcH };
+  const l = Math.max(0, Math.min(45, crop.left || 0)) / 100;
+  const r = Math.max(0, Math.min(45, crop.right || 0)) / 100;
+  const t = Math.max(0, Math.min(45, crop.top || 0)) / 100;
+  const b = Math.max(0, Math.min(45, crop.bottom || 0)) / 100;
+  if (l === 0 && r === 0 && t === 0 && b === 0) {
+    return { sx: 0, sy: 0, sw: srcW, sh: srcH };
+  }
+  const sx = Math.round(srcW * l);
+  const sy = Math.round(srcH * t);
+  const sw = Math.max(4, Math.round(srcW * Math.max(0.08, 1 - l - r)));
+  const sh = Math.max(4, Math.round(srcH * Math.max(0.08, 1 - t - b)));
+  return { sx, sy, sw, sh };
+}
+
+function parseHexColor(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '').trim();
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16) || 0;
+    const g = parseInt(clean[1] + clean[1], 16) || 177;
+    const b = parseInt(clean[2] + clean[2], 16) || 64;
+    return [r, g, b];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return [Number.isFinite(r) ? r : 0, Number.isFinite(g) ? g : 177, Number.isFinite(b) ? b : 64];
+  }
+  return [0, 177, 64];
+}
+
+const chromaCanvasCache = new Map<
+  string,
+  { canvas: HTMLCanvasElement; sig: string; lastMs: number }
+>();
+
+function applyChromaKeyIfNeeded(
+  clip: TimelineClip,
+  source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
+  isExporting: boolean
+): { drawable: CanvasImageSource; sx: number; sy: number; sw: number; sh: number } {
+  const ck = clip.chromaKey;
+  if (!ck || !ck.enabled) {
+    return { drawable: source, sx, sy, sw, sh };
+  }
+
+  const maxSide = isExporting ? 960 : 380;
+  const scale = Math.min(1, maxSide / Math.max(1, Math.max(sw, sh)));
+  const cw = Math.max(4, Math.round(sw * scale));
+  const ch = Math.max(4, Math.round(sh * scale));
+
+  const sig = `${ck.color}|${ck.threshold}|${ck.softness}|${sx},${sy},${sw},${sh}|${cw}x${ch}`;
+  const now = performance.now();
+  const cached = chromaCanvasCache.get(clip.id);
+  const refreshInterval = clip.kind === 'video' ? (isExporting ? 0 : 85) : Infinity;
+
+  if (cached && cached.sig === sig && now - cached.lastMs < refreshInterval) {
+    return { drawable: cached.canvas, sx: 0, sy: 0, sw: cw, sh: ch };
+  }
+
+  const canvas = cached ? cached.canvas : document.createElement('canvas');
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const cctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!cctx) {
+    return { drawable: source, sx, sy, sw, sh };
+  }
+
+  try {
+    cctx.clearRect(0, 0, cw, ch);
+    cctx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
+    const imgData = cctx.getImageData(0, 0, cw, ch);
+    const d = imgData.data;
+
+    const [kr, kg, kb] = parseHexColor(ck.color || '#00b140');
+    const thresh = Math.max(0.05, Math.min(0.95, (ck.threshold ?? 38) / 100));
+    const soft = Math.max(0.02, Math.min(0.45, (ck.softness ?? 14) / 100));
+    const isLumaDark = kr + kg + kb < 60;
+    const isLumaBright = kr > 225 && kg > 225 && kb > 225;
+
+    // Precompute thresholds in squared / normalized Euclidean RGB space
+    const tLow = thresh * (isLumaDark || isLumaBright ? 255 : 220);
+    const tHigh = tLow + soft * 180;
+    const invSpan = 1 / Math.max(1, tHigh - tLow);
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i];
+      const g = d[i + 1];
+      const b = d[i + 2];
+
+      let dist: number;
+      if (isLumaDark) {
+        dist = 0.299 * r + 0.587 * g + 0.114 * b;
+      } else if (isLumaBright) {
+        dist = 255 - (0.299 * r + 0.587 * g + 0.114 * b);
+      } else {
+        const dr = r - kr;
+        const dg = g - kg;
+        const db = b - kb;
+        dist = Math.sqrt(dr * dr * 0.85 + dg * dg * 1.15 + db * db * 0.9);
+      }
+
+      if (dist <= tLow) {
+        d[i + 3] = 0;
+      } else if (dist < tHigh) {
+        const alphaRatio = (dist - tLow) * invSpan;
+        d[i + 3] = Math.round(d[i + 3] * alphaRatio);
+      }
+    }
+
+    cctx.putImageData(imgData, 0, 0);
+    if (chromaCanvasCache.size > 24 && !cached) {
+      const firstKey = chromaCanvasCache.keys().next().value;
+      if (firstKey) chromaCanvasCache.delete(firstKey);
+    }
+    chromaCanvasCache.set(clip.id, { canvas, sig, lastMs: now });
+    return { drawable: canvas, sx: 0, sy: 0, sw: cw, sh: ch };
+  } catch {
+    return { drawable: source, sx, sy, sw, sh };
+  }
 }
 
 const lastVideoFrameCache = new WeakMap<
@@ -212,23 +346,84 @@ function applyMaskClip(
   ctx.clip();
 }
 
+const blurredBackdropCache = new Map<
+  string,
+  { canvas: HTMLCanvasElement; lastUpdatedMs: number; srcKey: string }
+>();
+
 function drawCanvasBackdrop(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
   source: CanvasImageSource,
+  sx: number,
+  sy: number,
+  sw: number,
+  sh: number,
   coverW: number,
   coverH: number,
   width: number,
   height: number,
-  extraAlpha: number
+  extraAlpha: number,
+  isExporting = false
 ) {
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, clip.opacity * extraAlpha));
   const bgMode = clip.canvasBg || 'black';
   if (bgMode === 'blur') {
-    ctx.filter = 'blur(26px) brightness(0.65)';
-    ctx.drawImage(source, (width - coverW) / 2, (height - coverH) / 2, coverW, coverH);
-    ctx.filter = 'none';
+    if (isExporting) {
+      ctx.filter = 'blur(26px) brightness(0.65)';
+      ctx.drawImage(source, sx, sy, sw, sh, (width - coverW) / 2, (height - coverH) / 2, coverW, coverH);
+      ctx.filter = 'none';
+    } else {
+      // Fast cached downscaled offscreen blur canvas (~160px wide) so 9:16 blur runs at locked 60fps
+      const now = performance.now();
+      const cacheKey = clip.id;
+      const srcKey = `${clip.src || ''}|${sx},${sy},${sw},${sh}`;
+      let entry = blurredBackdropCache.get(cacheKey);
+      const staleMs = clip.kind === 'video' ? 95 : Infinity;
+
+      if (!entry || entry.srcKey !== srcKey || now - entry.lastUpdatedMs >= staleMs) {
+        const tinyW = 160;
+        const tinyH = Math.max(2, Math.round((height / Math.max(1, width)) * tinyW));
+        const off = entry ? entry.canvas : document.createElement('canvas');
+        if (off.width !== tinyW || off.height !== tinyH) {
+          off.width = tinyW;
+          off.height = tinyH;
+        }
+        const octx = off.getContext('2d');
+        if (octx) {
+          const scaleX = tinyW / width;
+          const scaleY = tinyH / height;
+          octx.clearRect(0, 0, tinyW, tinyH);
+          octx.filter = 'blur(8px) brightness(0.65)';
+          octx.drawImage(
+            source,
+            sx,
+            sy,
+            sw,
+            sh,
+            ((width - coverW) / 2) * scaleX,
+            ((height - coverH) / 2) * scaleY,
+            coverW * scaleX,
+            coverH * scaleY
+          );
+          octx.filter = 'none';
+          if (blurredBackdropCache.size > 16 && !entry) {
+            const firstKey = blurredBackdropCache.keys().next().value;
+            if (firstKey) blurredBackdropCache.delete(firstKey);
+          }
+          entry = { canvas: off, lastUpdatedMs: now, srcKey };
+          blurredBackdropCache.set(cacheKey, entry);
+        }
+      }
+
+      if (entry && entry.canvas.width > 0) {
+        ctx.drawImage(entry.canvas, 0, 0, width, height);
+      } else {
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(0, 0, width, height);
+      }
+    }
   } else if (bgMode === 'white') {
     ctx.fillStyle = '#f8fafc';
     ctx.fillRect(0, 0, width, height);
@@ -326,6 +521,57 @@ function drawClipEffectsOverlay(
       ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#000000';
       ctx.fillRect(gx, gy, 2, 2);
     }
+  } else if (fx === 'film-burn') {
+    ctx.globalCompositeOperation = 'screen';
+    const sweep = 0.25 + Math.sin(localTime * 1.9) * 0.2;
+    const g = ctx.createRadialGradient(
+      width * sweep,
+      height * 0.18,
+      0,
+      width * sweep,
+      height * 0.28,
+      Math.max(width, height) * 0.72
+    );
+    g.addColorStop(0, `rgba(255, 165, 64, ${(0.52 * intensity * extraAlpha).toFixed(2)})`);
+    g.addColorStop(0.45, `rgba(239, 68, 68, ${(0.34 * intensity * extraAlpha).toFixed(2)})`);
+    g.addColorStop(1, 'rgba(239, 68, 68, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+  } else if (fx === 'polaroid-glow') {
+    ctx.globalCompositeOperation = 'screen';
+    const g = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      Math.min(width, height) * 0.1,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.7
+    );
+    g.addColorStop(0, `rgba(255, 244, 214, ${(0.22 * intensity * extraAlpha).toFixed(2)})`);
+    g.addColorStop(1, 'rgba(255, 244, 214, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.globalCompositeOperation = 'source-over';
+    const vig = ctx.createRadialGradient(
+      width / 2,
+      height / 2,
+      Math.min(width, height) * 0.3,
+      width / 2,
+      height / 2,
+      Math.max(width, height) * 0.72
+    );
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, `rgba(44, 28, 16, ${(0.36 * intensity * extraAlpha).toFixed(2)})`);
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, width, height);
+  } else if (fx === 'duotone-red') {
+    ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = `rgba(217, 43, 58, ${(0.42 * intensity * extraAlpha).toFixed(2)})`;
+    ctx.fillRect(0, 0, width, height);
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.fillStyle = `rgba(38, 12, 24, ${(0.32 * intensity * extraAlpha).toFixed(2)})`;
+    ctx.fillRect(0, 0, width, height);
   }
   ctx.restore();
 }
@@ -342,19 +588,32 @@ function drawVisualClip(
   offsetY = 0,
   extraScale = 1,
   extraRotation = 0,
-  isSelected = false
+  isSelected = false,
+  isExporting = false
 ) {
   const resolved = resolveDrawableSource(clip, mediaCache);
   if (!resolved) return;
 
-  const { drawable: source, srcW, srcH } = resolved;
+  const { drawable: rawSource, srcW: rawSrcW, srcH: rawSrcH } = resolved;
+  const cropRect = getCroppedSourceRect(rawSrcW, rawSrcH, clip.crop);
+  const keyed = applyChromaKeyIfNeeded(
+    clip,
+    rawSource,
+    cropRect.sx,
+    cropRect.sy,
+    cropRect.sw,
+    cropRect.sh,
+    isExporting
+  );
+  const source = keyed.drawable;
+  const { sx, sy, sw: srcW, sh: srcH } = keyed;
 
   const localTime = Math.max(0, time - clip.start);
   const rawProgress = Math.min(1, localTime / Math.max(0.01, clip.duration));
   const progress = clip.reversed ? 1 - rawProgress : rawProgress;
 
   // Ken Burns & camera motion presets
-  let motionScale = clip.stabilize ? 1.04 : 1;
+  let motionScale = clip.stabilize ? 1.07 : 1;
   let motionOffsetX = 0;
   let motionOffsetY = 0;
   let motionRot = 0;
@@ -397,6 +656,15 @@ function drawVisualClip(
     }
   }
 
+  // Electronic Stabilization: dampens jitter/shake by 82% + counter-smooths micro drift inside crop margin
+  if (clip.stabilize) {
+    motionOffsetX *= 0.18;
+    motionOffsetY *= 0.18;
+    motionRot *= 0.15;
+    motionOffsetX -= Math.sin(localTime * 1.2) * width * 0.002;
+    motionOffsetY -= Math.cos(localTime * 0.9) * height * 0.002;
+  }
+
   const canvasRatio = width / height;
   const srcRatio = srcW / srcH;
 
@@ -428,9 +696,10 @@ function drawVisualClip(
 
   const { filter, tintColor, tintAlpha, vignette, fade } = buildFilterString(clip);
 
-  // Render backdrop whenever contain OR zoomed/moved/masked/rotated
+  // Render backdrop whenever contain OR chromaKey OR zoomed/moved/masked/rotated
   const hasBackdropExposed =
     isContain ||
+    Boolean(clip.chromaKey?.enabled) ||
     Math.abs(clip.scale - 1) > 0.01 ||
     Math.abs(clip.x - 0.5) > 0.004 ||
     Math.abs(clip.y - 0.5) > 0.004 ||
@@ -438,7 +707,21 @@ function drawVisualClip(
     Boolean(clip.mask && clip.mask.shape !== 'none');
 
   if (hasBackdropExposed) {
-    drawCanvasBackdrop(ctx, clip, source, coverW, coverH, width, height, extraAlpha);
+    drawCanvasBackdrop(
+      ctx,
+      clip,
+      rawSource,
+      cropRect.sx,
+      cropRect.sy,
+      cropRect.sw,
+      cropRect.sh,
+      coverW,
+      coverH,
+      width,
+      height,
+      extraAlpha,
+      isExporting
+    );
   }
 
   ctx.save();
@@ -453,13 +736,56 @@ function drawVisualClip(
     applyMaskClip(ctx, drawW, drawH, clip.mask);
   }
 
-  // Optional Motion Blur trail pass
+  // Velocity-aware directional Motion Blur trail pass
   if ((clip.motionBlur || 0) > 5) {
+    const mbAmt = Math.min(1, (clip.motionBlur || 0) / 100);
+    let trailDx = Math.cos(localTime * 3.2) * 3.5;
+    let trailDy = 0;
+    if (clip.motion === 'pan-left') trailDx = -12;
+    else if (clip.motion === 'pan-right') trailDx = 12;
+    else if (clip.motion === 'pan-up') {
+      trailDx = 0;
+      trailDy = -12;
+    } else if (clip.motion === 'pan-down') {
+      trailDx = 0;
+      trailDy = 12;
+    } else if (clip.motion === 'handheld' || fx === 'shake') {
+      trailDx = motionOffsetX * 0.45 + 6;
+      trailDy = motionOffsetY * 0.45 + 2;
+    } else if (clip.motion === 'zoom-in' || clip.motion === 'zoom-out') {
+      trailDx = 0;
+      trailDy = 0;
+    }
+    const stepX = trailDx * mbAmt;
+    const stepY = trailDy * mbAmt;
+    const zoomStep = (clip.motion === 'zoom-in' || clip.motion === 'zoom-out') ? 0.025 * mbAmt : 0;
+
     ctx.save();
-    ctx.globalAlpha = Math.min(0.28, ((clip.motionBlur || 0) / 100) * 0.28) * clip.opacity * extraAlpha;
     if (filter !== 'none') ctx.filter = filter;
-    ctx.drawImage(source, -drawW / 2 - 8, -drawH / 2, drawW, drawH);
-    ctx.drawImage(source, -drawW / 2 + 8, -drawH / 2, drawW, drawH);
+    ctx.globalAlpha = Math.min(0.24, mbAmt * 0.24) * clip.opacity * extraAlpha;
+    ctx.drawImage(
+      source,
+      sx,
+      sy,
+      srcW,
+      srcH,
+      (-drawW / 2) * (1 + zoomStep) - stepX,
+      (-drawH / 2) * (1 + zoomStep) - stepY,
+      drawW * (1 + zoomStep),
+      drawH * (1 + zoomStep)
+    );
+    ctx.globalAlpha = Math.min(0.14, mbAmt * 0.14) * clip.opacity * extraAlpha;
+    ctx.drawImage(
+      source,
+      sx,
+      sy,
+      srcW,
+      srcH,
+      (-drawW / 2) * (1 + zoomStep * 2) - stepX * 1.8,
+      (-drawH / 2) * (1 + zoomStep * 2) - stepY * 1.8,
+      drawW * (1 + zoomStep * 2),
+      drawH * (1 + zoomStep * 2)
+    );
     ctx.restore();
   }
 
@@ -472,25 +798,55 @@ function drawVisualClip(
     ctx.beginPath();
     ctx.rect(-drawW / 2, -drawH / 2, drawW / 2, drawH);
     ctx.clip();
-    ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, -drawH / 2, drawW / 2, drawH);
     ctx.clip();
     ctx.scale(-1, 1);
-    ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2, -drawH / 2, drawW, drawH);
     ctx.restore();
   } else {
-    ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2, -drawH / 2, drawW, drawH);
   }
   ctx.filter = 'none';
+
+  // Dedicated photo effects involving split layers (Prism Split & Chromatic Aberration)
+  if (fx === 'prism-split') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.28 * fxIntensity * clip.opacity * extraAlpha;
+    const shift = Math.max(8, drawW * 0.032 * fxIntensity);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2 - shift, -drawH / 2 + shift * 0.4, drawW, drawH);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2 + shift, -drawH / 2 - shift * 0.4, drawW, drawH);
+    ctx.restore();
+  } else if (fx === 'chromatic-ab') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = 0.26 * fxIntensity * clip.opacity * extraAlpha;
+    const abShift = Math.max(5, drawW * 0.018 * fxIntensity);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2 - abShift, -drawH / 2, drawW, drawH);
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2 + abShift, -drawH / 2, drawW, drawH);
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.14)';
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+  }
 
   // Subtle film tint overlay
   if (tintColor && tintAlpha) {
     ctx.globalCompositeOperation = 'soft-light';
     ctx.fillStyle = tintColor;
     ctx.globalAlpha = tintAlpha * clip.opacity * extraAlpha * 2.2;
+    ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+  }
+
+  // HD clarity micro-punch
+  if (clip.videoQualityHd) {
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
     ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
   }
 
@@ -510,7 +866,7 @@ function drawVisualClip(
 
   ctx.restore();
 
-  // Video effect overlays (Cinema bars, VHS, Glitch, Flash, Vignette, Neon, Noir grain)
+  // Video/Photo effect overlays
   drawClipEffectsOverlay(ctx, clip, localTime, width, height, extraAlpha);
 
   // Cinematic vignette overlay
@@ -552,12 +908,25 @@ function drawPipVisualClip(
   width: number,
   height: number,
   mediaCache: MediaCache,
-  isSelected: boolean
+  isSelected: boolean,
+  isExporting = false
 ) {
   const resolved = resolveDrawableSource(clip, mediaCache);
   if (!resolved) return;
 
-  const { drawable: source, srcW, srcH } = resolved;
+  const { drawable: rawSource, srcW: rawSrcW, srcH: rawSrcH } = resolved;
+  const cropRect = getCroppedSourceRect(rawSrcW, rawSrcH, clip.crop);
+  const keyed = applyChromaKeyIfNeeded(
+    clip,
+    rawSource,
+    cropRect.sx,
+    cropRect.sy,
+    cropRect.sw,
+    cropRect.sh,
+    isExporting
+  );
+  const source = keyed.drawable;
+  const { sx, sy, sw: srcW, sh: srcH } = keyed;
 
   const localTime = Math.max(0, time - clip.start);
   const trDur = Math.min(clip.transitionDuration || 0.45, clip.duration * 0.4);
@@ -628,6 +997,7 @@ function drawPipVisualClip(
 
   const { filter, tintColor, tintAlpha } = buildFilterString(clip);
   const radius = ((clip.borderRadius ?? 22) / 1080) * Math.min(width, height);
+  const hasKeyedBg = Boolean(clip.chromaKey?.enabled);
 
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, clip.opacity * extraAlpha));
@@ -636,25 +1006,31 @@ function drawPipVisualClip(
   const finalScale = clip.scale * extraScale;
   ctx.scale(finalScale * (clip.flipH ? -1 : 1), finalScale * (clip.flipV ? -1 : 1));
 
-  // Subtle floating drop shadow for layered depth
-  ctx.save();
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
-  ctx.shadowBlur = Math.max(12, Math.min(width, height) * 0.028);
-  ctx.shadowOffsetY = Math.max(4, Math.min(width, height) * 0.008);
-  ctx.fillStyle = '#09090b';
-  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
-  ctx.fill();
-  ctx.restore();
+  // Subtle floating drop shadow for layered depth (omit dark backing fill when chroma key is active)
+  if (!hasKeyedBg) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.52)';
+    ctx.shadowBlur = Math.max(12, Math.min(width, height) * 0.028);
+    ctx.shadowOffsetY = Math.max(4, Math.min(width, height) * 0.008);
+    ctx.fillStyle = '#09090b';
+    drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+    ctx.fill();
+    ctx.restore();
+  }
 
-  // Clip rounded corners and draw media
+  // Clip rounded corners (or mask) and draw media
   ctx.save();
-  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
-  ctx.clip();
+  if (clip.mask && clip.mask.shape !== 'none') {
+    applyMaskClip(ctx, drawW, drawH, clip.mask);
+  } else {
+    drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+    ctx.clip();
+  }
 
   if (filter !== 'none') {
     ctx.filter = filter;
   }
-  ctx.drawImage(source, -drawW / 2, -drawH / 2, drawW, drawH);
+  ctx.drawImage(source, sx, sy, srcW, srcH, -drawW / 2, -drawH / 2, drawW, drawH);
   ctx.filter = 'none';
 
   if (tintColor && tintAlpha) {
@@ -666,12 +1042,14 @@ function drawPipVisualClip(
   ctx.restore();
 
   // Clean hairline border around PiP frame + corner resize handle when selected
-  ctx.strokeStyle = isSelected ? '#f24957' : 'rgba(255, 255, 255, 0.18)';
-  ctx.lineWidth = isSelected ? Math.max(3, width * 0.004) : Math.max(1.5, width * 0.002);
-  if (isSelected) ctx.setLineDash([10, 6]);
-  drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  if (!hasKeyedBg || isSelected) {
+    ctx.strokeStyle = isSelected ? '#f24957' : 'rgba(255, 255, 255, 0.18)';
+    ctx.lineWidth = isSelected ? Math.max(3, width * 0.004) : Math.max(1.5, width * 0.002);
+    if (isSelected) ctx.setLineDash([10, 6]);
+    drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, radius);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   if (isSelected) {
     const handleR = Math.max(10, Math.min(width, height) * 0.018) / Math.max(0.35, finalScale);
@@ -1701,22 +2079,22 @@ export function renderFrameToCanvas(
         const tr = current.transitionIn;
 
         if (tr === 'crossfade') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1, 0, false, Boolean(options.isExporting));
         } else if (tr === 'fade-black') {
           if (p < 0.5 && prev) {
-            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p * 2);
+            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p * 2, 0, 0, 1, 0, false, Boolean(options.isExporting));
           } else {
-            drawVisualClip(ctx, current, time, width, height, mediaCache, prev ? (p - 0.5) * 2 : p);
+            drawVisualClip(ctx, current, time, width, height, mediaCache, prev ? (p - 0.5) * 2 : p, 0, 0, 1, 0, false, Boolean(options.isExporting));
           }
         } else if (tr === 'fade-white' || tr === 'flash-red') {
           const flashRgb = tr === 'flash-red' ? '230,57,70' : '255,255,255';
           if (p < 0.5 && prev) {
-            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
             ctx.fillStyle = `rgba(${flashRgb},${(p * 2).toFixed(2)})`;
             ctx.fillRect(0, 0, width, height);
           } else {
-            drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+            drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
             const flashAlpha = prev ? Math.max(0, 1 - (p - 0.5) * 2) : Math.max(0, 1 - p);
             ctx.fillStyle = `rgba(${flashRgb},${flashAlpha.toFixed(2)})`;
             ctx.fillRect(0, 0, width, height);
@@ -1725,45 +2103,45 @@ export function renderFrameToCanvas(
           const blurPx = Math.sin(p * Math.PI) * (options.isExporting ? 16 : 9);
           ctx.save();
           if (blurPx > 0.5) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + (1 - p) * 0.05);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1.05 - p * 0.05);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + (1 - p) * 0.05, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1.05 - p * 0.05, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'slide-left') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, -width * p, 0);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, width * (1 - p), 0);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, -width * p, 0, 1, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, width * (1 - p), 0, 1, 0, false, Boolean(options.isExporting));
         } else if (tr === 'slide-right') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, width * p, 0);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -width * (1 - p), 0);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, width * p, 0, 1, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -width * (1 - p), 0, 1, 0, false, Boolean(options.isExporting));
         } else if (tr === 'slide-up') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, -height * p);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, height * (1 - p));
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, -height * p, 1, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, height * (1 - p), 1, 0, false, Boolean(options.isExporting));
         } else if (tr === 'slide-down') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, height * p);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, -height * (1 - p));
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, height * p, 1, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, -height * (1 - p), 1, 0, false, Boolean(options.isExporting));
         } else if (tr === 'zoom-in') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.35);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.8 + 0.2 * p);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.35, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.8 + 0.2 * p, 0, false, Boolean(options.isExporting));
         } else if (tr === 'zoom-out') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 - p * 0.25);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1.35 - 0.35 * p);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 - p * 0.25, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 1.35 - 0.35 * p, 0, false, Boolean(options.isExporting));
         } else if (tr === 'wipe-right') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.save();
           ctx.beginPath();
           ctx.rect(0, 0, width * p, height);
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'wipe-left') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.save();
           ctx.beginPath();
           ctx.rect(width * (1 - p), 0, width * p, height);
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'wipe-diagonal') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const span = (width + height) * p;
           ctx.save();
           ctx.beginPath();
@@ -1772,19 +2150,19 @@ export function renderFrameToCanvas(
           ctx.lineTo(0, span);
           ctx.closePath();
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'circle-open') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const maxR = Math.hypot(width, height) * 0.55;
           ctx.save();
           ctx.beginPath();
           ctx.arc(width / 2, height / 2, maxR * p, 0, Math.PI * 2);
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'diamond-open') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const r = (width + height) * 0.55 * p;
           ctx.save();
           ctx.beginPath();
@@ -1794,28 +2172,28 @@ export function renderFrameToCanvas(
           ctx.lineTo(width / 2 - r, height / 2);
           ctx.closePath();
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'split-h') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const halfW = (width / 2) * p;
           ctx.save();
           ctx.beginPath();
           ctx.rect(width / 2 - halfW, 0, halfW * 2, height);
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'split-v') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const halfH = (height / 2) * p;
           ctx.save();
           ctx.beginPath();
           ctx.rect(0, height / 2 - halfH, width, halfH * 2);
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'blinds') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           const stripes = 6;
           const stripeW = width / stripes;
           ctx.save();
@@ -1824,17 +2202,17 @@ export function renderFrameToCanvas(
             ctx.rect(i * stripeW, 0, stripeW * p, height);
           }
           ctx.clip();
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
         } else if (tr === 'spin') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.25, p * 45);
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.85 + 0.15 * p, -(1 - p) * 45);
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.25, p * 45, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.85 + 0.15 * p, -(1 - p) * 45, false, Boolean(options.isExporting));
         } else if (tr === 'glitch') {
           const jitter = Math.sin(localTime * 95) * width * 0.03 * (1 - p);
           if (prev && p < 0.5) {
-            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, jitter, 0);
+            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, jitter, 0, 1, 0, false, Boolean(options.isExporting));
           } else {
-            drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -jitter, 0);
+            drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -jitter, 0, 1, 0, false, Boolean(options.isExporting));
           }
           ctx.save();
           ctx.globalAlpha = 0.28 * (1 - p);
@@ -1844,10 +2222,10 @@ export function renderFrameToCanvas(
           ctx.fillRect(0, (localTime * 1150 + 200) % height, width, height * 0.04);
           ctx.restore();
         } else {
-          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, !options.isExporting && options.selectedClipId === current.id);
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, !options.isExporting && options.selectedClipId === current.id, Boolean(options.isExporting));
         }
       } else {
-        drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, !options.isExporting && options.selectedClipId === current.id);
+        drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, !options.isExporting && options.selectedClipId === current.id, Boolean(options.isExporting));
       }
     }
   }
@@ -1860,7 +2238,7 @@ export function renderFrameToCanvas(
 
     pipClips.forEach((clip) => {
       const isSelected = !options.isExporting && options.selectedClipId === clip.id;
-      drawPipVisualClip(ctx, clip, time, width, height, mediaCache, isSelected);
+      drawPipVisualClip(ctx, clip, time, width, height, mediaCache, isSelected, Boolean(options.isExporting));
     });
   }
 

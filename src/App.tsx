@@ -36,6 +36,7 @@ import {
 import {
   createAudioAssetFromBlob,
   createMediaAssetFromFile,
+  extractWaveformFromBuffer,
   getCanvasDimensions,
   getProjectDuration,
 } from './engine/mediaUtils';
@@ -106,7 +107,10 @@ function loadSavedProjects(): EditorProject[] {
   return [];
 }
 
-function buildSpeechCadenceWavBlob(text: string): Blob {
+function buildSpeechCadenceWavBlob(
+  text: string,
+  tone: 'neutral' | 'deep' | 'bright' = 'neutral'
+): Blob {
   const words = text.trim().split(/\s+/).filter(Boolean);
   const durationSec = Math.max(1.6, Math.min(24, words.length * 0.36 + 0.4));
   const sampleRate = 22050;
@@ -130,20 +134,23 @@ function buildSpeechCadenceWavBlob(text: string): Blob {
   writeStr(36, 'data');
   view.setUint32(40, numSamples * 2, true);
 
+  const basePitch = tone === 'deep' ? 98 : tone === 'bright' ? 196 : 138;
+  const brightHarm = tone === 'bright' ? 0.24 : tone === 'deep' ? 0.08 : 0.14;
+
   let phase = 0;
   for (let i = 0; i < numSamples; i++) {
     const tSec = i / sampleRate;
     const wordIdx = Math.min(words.length - 1, Math.floor((tSec / durationSec) * Math.max(1, words.length)));
     const charSeed = words[wordIdx]?.charCodeAt(0) || 140;
-    const f0 = 135 + (charSeed % 55);
+    const f0 = basePitch + (charSeed % 48);
     const localPhase = ((tSec * words.length) / durationSec) % 1;
     const env = Math.sin(Math.min(1, localPhase / 0.85) * Math.PI) * (localPhase < 0.85 ? 1 : 0.08);
     phase += (2 * Math.PI * f0) / sampleRate;
     const wave =
       0.55 * Math.sin(phase) +
       0.28 * Math.sin(phase * 2.02) +
-      0.12 * Math.sin(phase * 3.01);
-    const sample = Math.max(-1, Math.min(1, wave * env * 0.45));
+      brightHarm * Math.sin(phase * 3.01);
+    const sample = Math.max(-1, Math.min(1, wave * env * 0.48));
     view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
   }
   return new Blob([buffer], { type: 'audio/wav' });
@@ -269,12 +276,14 @@ export default function App() {
     };
   }, []);
 
-  // Autosave active project to localStorage once the user opens/edits in studio
-  useEffect(() => {
-    if (appView !== 'editor' && project.clips.length === 0) return;
+  // Debounced autosave to localStorage so slider drags, pinches & scrubs never stall the main thread
+  const pendingPersistRef = useRef<EditorProject | null>(null);
+  const persistTimerRef = useRef<number | null>(null);
+
+  const flushProjectToStorage = useCallback((targetProj: EditorProject) => {
     setSavedProjects((prev) => {
-      const idx = prev.findIndex((p) => p.id === project.id);
-      const updatedProject = { ...project, updatedAt: Date.now() };
+      const idx = prev.findIndex((p) => p.id === targetProj.id);
+      const updatedProject = { ...targetProj, updatedAt: Date.now() };
       const next =
         idx >= 0
           ? prev.map((p, i) => (i === idx ? updatedProject : p))
@@ -286,7 +295,49 @@ export default function App() {
       }
       return next;
     });
-  }, [project, appView]);
+  }, []);
+
+  useEffect(() => {
+    if (appView !== 'editor' && project.clips.length === 0) return;
+    pendingPersistRef.current = project;
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      if (pendingPersistRef.current) {
+        const toSave = pendingPersistRef.current;
+        pendingPersistRef.current = null;
+        flushProjectToStorage(toSave);
+      }
+    }, 750);
+  }, [project, appView, flushProjectToStorage]);
+
+  useEffect(() => {
+    const flushNow = () => {
+      if (pendingPersistRef.current) {
+        const toSave = pendingPersistRef.current;
+        pendingPersistRef.current = null;
+        if (persistTimerRef.current !== null) {
+          window.clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+        flushProjectToStorage(toSave);
+      }
+    };
+    const onVisChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('pagehide', flushNow);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => {
+      window.removeEventListener('pagehide', flushNow);
+      document.removeEventListener('visibilitychange', onVisChange);
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+      }
+    };
+  }, [flushProjectToStorage]);
 
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
@@ -435,8 +486,13 @@ export default function App() {
           } else if (playing && clip.reversed) {
             if (!video.paused) video.pause();
             const lastSeek = videoLastSeekMsRef.current.get(video) || 0;
-            if (!video.seeking && Math.abs(video.currentTime - bounded) > 0.04 && nowMs - lastSeek > 55) {
-              video.currentTime = bounded;
+            if (!video.seeking && Math.abs(video.currentTime - bounded) > 0.05 && nowMs - lastSeek > 85) {
+              const maybeFastSeek = (video as HTMLVideoElement & { fastSeek?: (t: number) => void }).fastSeek;
+              if (typeof maybeFastSeek === 'function') {
+                maybeFastSeek.call(video, bounded);
+              } else {
+                video.currentTime = bounded;
+              }
               videoLastSeekMsRef.current.set(video, nowMs);
             }
           } else {
@@ -474,10 +530,22 @@ export default function App() {
     [project.clips, project.tracks, isMuted]
   );
 
-  // Main real-time playback loop
+  // Main real-time playback loop with 60fps direct subscriber channel (avoids 60fps full-React re-renders)
   const playbackRef = useRef<{ startWall: number; startTimeline: number } | null>(null);
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
+  const playbackListenersRef = useRef<Set<(t: number) => void>>(new Set());
+
+  const subscribePlaybackTime = useCallback((cb: (t: number) => void) => {
+    playbackListenersRef.current.add(cb);
+    return () => {
+      playbackListenersRef.current.delete(cb);
+    };
+  }, []);
+
+  const notifyPlaybackListeners = useCallback((time: number) => {
+    playbackListenersRef.current.forEach((cb) => cb(time));
+  }, []);
 
   const stopPlayback = useCallback(() => {
     setIsPlaying(false);
@@ -486,7 +554,9 @@ export default function App() {
     mediaCacheRef.current.videos.forEach((v) => {
       if (!v.paused) v.pause();
     });
-  }, []);
+    setCurrentTime(currentTimeRef.current);
+    notifyPlaybackListeners(currentTimeRef.current);
+  }, [notifyPlaybackListeners]);
 
   const handleTogglePlay = useCallback(() => {
     if (isPlaying) {
@@ -499,17 +569,19 @@ export default function App() {
       currentTimeRef.current >= totalDuration - 0.05 ? 0 : currentTimeRef.current;
     setCurrentTime(startFrom);
     currentTimeRef.current = startFrom;
+    notifyPlaybackListeners(startFrom);
     playbackRef.current = { startWall: performance.now(), startTimeline: startFrom };
     audioEngine.stopPreview();
     audioEngine.setMuted(isMuted);
     void audioEngine.startTimelineAudio(project.clips, project.tracks, startFrom);
     syncVideosToTime(startFrom, true);
     setIsPlaying(true);
-  }, [isPlaying, totalDuration, stopPlayback, isMuted, project.clips, project.tracks, syncVideosToTime]);
+  }, [isPlaying, totalDuration, stopPlayback, notifyPlaybackListeners, isMuted, project.clips, project.tracks, syncVideosToTime]);
 
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
+    let lastReactSyncMs = performance.now();
 
     const tick = (now: number) => {
       const pb = playbackRef.current;
@@ -518,25 +590,36 @@ export default function App() {
       const nextTime = pb.startTimeline + elapsed;
 
       if (nextTime >= totalDuration) {
+        currentTimeRef.current = totalDuration;
+        notifyPlaybackListeners(totalDuration);
         setCurrentTime(totalDuration);
         stopPlayback();
         return;
       }
 
-      setCurrentTime(nextTime);
+      currentTimeRef.current = nextTime;
+      notifyPlaybackListeners(nextTime);
       syncVideosToTime(nextTime, true);
+
+      // Throttle full React tree currentTime state updates during playback (~10Hz) while canvas & playhead run at 60fps!
+      if (now - lastReactSyncMs >= 105) {
+        lastReactSyncMs = now;
+        setCurrentTime(nextTime);
+      }
+
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, totalDuration, stopPlayback, syncVideosToTime]);
+  }, [isPlaying, totalDuration, stopPlayback, notifyPlaybackListeners, syncVideosToTime]);
 
   const handleSeek = useCallback(
     (time: number) => {
       const clamped = Math.max(0, time);
-      setCurrentTime(clamped);
       currentTimeRef.current = clamped;
+      notifyPlaybackListeners(clamped);
+      setCurrentTime(clamped);
       if (isPlaying) {
         playbackRef.current = { startWall: performance.now(), startTimeline: clamped };
         void audioEngine.startTimelineAudio(project.clips, project.tracks, clamped);
@@ -545,7 +628,7 @@ export default function App() {
         syncVideosToTime(clamped, false);
       }
     },
-    [isPlaying, project.clips, project.tracks, syncVideosToTime]
+    [isPlaying, project.clips, project.tracks, syncVideosToTime, notifyPlaybackListeners]
   );
 
   const handleToggleMute = useCallback(() => {
@@ -1101,12 +1184,32 @@ export default function App() {
   // Update clip fields (live preview during slider drag, commit history on release)
   const handleUpdateClip = useCallback(
     (clipId: string, updater: (clip: TimelineClip) => TimelineClip, commit = false) => {
-      const fn = (prev: EditorProject): EditorProject => ({
-        ...prev,
-        clips: prev.clips.map((c) => (c.id === clipId ? updater(c) : c)),
-      });
+      let updatedForAudioSync: EditorProject | null = null;
+      let updatedIsAudio = false;
+      const fn = (prev: EditorProject): EditorProject => {
+        const nextClips = prev.clips.map((c) => {
+          if (c.id !== clipId) return c;
+          const next = updater(c);
+          if (next.track === 'audio') updatedIsAudio = true;
+          return next;
+        });
+        const resolved = { ...prev, clips: nextClips };
+        updatedForAudioSync = resolved;
+        return resolved;
+      };
       if (commit) {
         commitProject(fn);
+        if (isPlayingRef.current) {
+          window.setTimeout(() => {
+            if (updatedForAudioSync && updatedIsAudio && isPlayingRef.current) {
+              void audioEngine.startTimelineAudio(
+                updatedForAudioSync.clips,
+                updatedForAudioSync.tracks,
+                currentTimeRef.current
+              );
+            }
+          }, 0);
+        }
       } else {
         setProject(fn);
       }
@@ -1308,7 +1411,7 @@ export default function App() {
     return nextTrack;
   }, [selectedClip, handleUpdateClipTiming]);
 
-  // Extract audio from active video clip onto its own Audio track and mute source clip
+  // Extract audio from active video clip onto its own Audio track, mute source clip, and decode true waveform
   const handleExtractAudioFromActive = useCallback((): boolean => {
     const target =
       (selectedClip && selectedClip.kind === 'video' ? selectedClip : null) ||
@@ -1329,9 +1432,10 @@ export default function App() {
     let freeLane = 0;
     while (freeLane < 11 && overlaps(freeLane)) freeLane += 1;
 
-    const waveform = Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 23) % 65) / 100);
+    const audioId = `ext-aud-${Date.now()}`;
+    const placeholderWave = Array.from({ length: 48 }, (_, i) => 0.25 + ((i * 23) % 65) / 100);
     const audioClip = createBaseClip({
-      id: `ext-aud-${Date.now()}`,
+      id: audioId,
       track: 'audio',
       laneIndex: freeLane,
       kind: 'audio',
@@ -1339,7 +1443,7 @@ export default function App() {
       assetId: target.assetId,
       mediaStorageId: target.mediaStorageId,
       src: target.src,
-      waveform,
+      waveform: placeholderWave,
       start: target.start,
       duration: target.duration,
       trimStart: target.trimStart,
@@ -1364,6 +1468,16 @@ export default function App() {
       };
     });
     setSelectedClipId(audioClip.id);
+
+    // Asynchronously decode true AudioBuffer waveform for extracted track
+    void audioEngine.getBufferForClip({ src: target.src }).then((buf) => {
+      if (!buf) return;
+      const realWave = extractWaveformFromBuffer(buf, 64);
+      setProject((prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => (c.id === audioId ? { ...c, waveform: realWave } : c)),
+      }));
+    });
     return true;
   }, [selectedClip, project.clips, currentTime, lang, commitProject]);
 
@@ -1481,19 +1595,24 @@ export default function App() {
 
   // Synthesize Text-to-Audio WAV track + SpeechSynthesis preview and insert onto timeline
   const handleAddTtsAudio = useCallback(
-    async (text: string, speechLang: 'ar' | 'en' | 'fr') => {
+    async (
+      text: string,
+      speechLang: 'ar' | 'en' | 'fr',
+      tone: 'neutral' | 'deep' | 'bright' = 'neutral'
+    ) => {
       if (!text.trim()) return;
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         try {
           window.speechSynthesis.cancel();
           const utt = new SpeechSynthesisUtterance(text);
           utt.lang = speechLang === 'ar' ? 'ar-SA' : speechLang === 'fr' ? 'fr-FR' : 'en-US';
+          utt.pitch = tone === 'deep' ? 0.78 : tone === 'bright' ? 1.24 : 1.0;
           window.speechSynthesis.speak(utt);
         } catch {
           // ignore
         }
       }
-      const wavBlob = buildSpeechCadenceWavBlob(text);
+      const wavBlob = buildSpeechCadenceWavBlob(text, tone);
       const asset = await createAudioAssetFromBlob(wavBlob, `TTS: ${text.slice(0, 18)}`);
       setUploadedAssets((prev) => [asset, ...prev]);
       handleAddMediaToTimeline(asset);
@@ -1501,11 +1620,11 @@ export default function App() {
     [handleAddMediaToTimeline]
   );
 
-  // Capture current composite frame as project Cover Thumbnail
+  // Capture current composite frame as crisp 480px project Cover Thumbnail
   const handleCaptureCover = useCallback((): string | null => {
     const dims = getCanvasDimensions(project.aspectRatio, 'preview');
-    const thumbW = 240;
-    const thumbH = Math.max(80, Math.round((thumbW * dims.height) / dims.width));
+    const thumbW = 480;
+    const thumbH = Math.max(120, Math.round((thumbW * dims.height) / dims.width));
     const c = document.createElement('canvas');
     c.width = thumbW;
     c.height = thumbH;
@@ -1514,10 +1633,47 @@ export default function App() {
     renderFrameToCanvas(ctx, project, currentTime, thumbW, thumbH, mediaCacheRef.current, {
       isExporting: true,
     });
-    const dataUrl = c.toDataURL('image/jpeg', 0.8);
+    const dataUrl = c.toDataURL('image/jpeg', 0.85);
     commitProject((prev) => ({ ...prev, coverThumbnail: dataUrl }));
     return dataUrl;
   }, [project, currentTime, commitProject]);
+
+  // Upload custom cover image file from phone gallery
+  const handleSetCoverImage = useCallback(
+    async (file: File): Promise<string | null> => {
+      try {
+        const readerUrl = await new Promise<string>((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(typeof r.result === 'string' ? r.result : '');
+          r.onerror = () => reject(new Error('read error'));
+          r.readAsDataURL(file);
+        });
+        if (!readerUrl) return null;
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const i = new Image();
+          i.onload = () => resolve(i);
+          i.onerror = () => reject(new Error('img error'));
+          i.src = readerUrl;
+        });
+        const maxW = 480;
+        const scale = Math.min(1, maxW / Math.max(1, img.naturalWidth));
+        const cw = Math.max(120, Math.round(img.naturalWidth * scale));
+        const ch = Math.max(120, Math.round(img.naturalHeight * scale));
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        const ctx = c.getContext('2d');
+        if (!ctx) return null;
+        ctx.drawImage(img, 0, 0, cw, ch);
+        const compressed = c.toDataURL('image/jpeg', 0.85);
+        commitProject((prev) => ({ ...prev, coverThumbnail: compressed }));
+        return compressed;
+      } catch {
+        return null;
+      }
+    },
+    [commitProject]
+  );
 
   // Apply frame fit and canvas background across all visual clips
   const handleApplyBackgroundToAll = useCallback(
@@ -1881,6 +2037,8 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onToggleMuteVideoTrack={() => handleToggleTrackFlag('video', 'muted')}
           onCaptureCover={handleCaptureCover}
+          onSetCoverImage={(file) => handleSetCoverImage(file)}
+          subscribePlaybackTime={subscribePlaybackTime}
           onToggleSnap={() => setSnapEnabled((s) => !s)}
           onChangeZoom={setZoom}
           onAlignClips={handleAlignTrackClips}
@@ -1898,7 +2056,7 @@ export default function App() {
           onFreezeFrameAtPlayhead={handleFreezeFrameAtPlayhead}
           onSaveDrawStrokes={handleSaveDrawStrokes}
           onAddRecordedAudio={(blob, lane) => void handleAddRecordedAudio(blob, lane)}
-          onAddTtsAudio={(text, speechLang) => void handleAddTtsAudio(text, speechLang)}
+          onAddTtsAudio={(text, speechLang, tone) => void handleAddTtsAudio(text, speechLang, tone)}
           onAddMediaToTimeline={handleAddMediaToTimeline}
           onAddMediaAsPip={handleAddMediaAsPip}
           onAddTrackLane={handleAddTrackLane}
@@ -1968,6 +2126,7 @@ export default function App() {
               selectedClipId={selectedClipId}
               mediaCache={mediaCacheRef.current}
               mediaVersion={mediaVersion}
+              subscribePlaybackTime={subscribePlaybackTime}
               onTogglePlay={handleTogglePlay}
               onSeek={handleSeek}
               onToggleMute={handleToggleMute}

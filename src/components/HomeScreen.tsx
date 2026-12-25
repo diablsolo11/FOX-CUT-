@@ -178,6 +178,7 @@ export function HomeScreen({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {projects.map((p) => {
                   const thumbClip = p.clips.find((c) => c.thumbnail);
+                  const coverSrc = p.coverThumbnail || thumbClip?.thumbnail;
                   const dur = getProjectDuration(p.clips);
                   return (
                     <div
@@ -191,9 +192,9 @@ export function HomeScreen({
                       className="group rounded-2xl bg-[#151319] border border-white/[0.08] hover:border-[#f24957]/60 overflow-hidden flex items-center gap-3 p-2.5 cursor-pointer transition-colors"
                     >
                       <div className="w-20 h-16 rounded-xl bg-[#0c0b0e] overflow-hidden shrink-0 relative flex items-center justify-center border border-white/[0.06]">
-                        {thumbClip?.thumbnail ? (
+                        {coverSrc ? (
                           <img
-                            src={thumbClip.thumbnail}
+                            src={coverSrc}
                             alt={p.name}
                             referrerPolicy="no-referrer"
                             className="w-full h-full object-cover"

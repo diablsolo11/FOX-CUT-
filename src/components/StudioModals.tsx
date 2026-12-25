@@ -57,6 +57,7 @@ export function ProjectsModal({
           <div className="space-y-2 max-h-[280px] overflow-y-auto">
             {projects.map((p) => {
               const isCurrent = p.id === currentProjectId;
+              const coverSrc = p.coverThumbnail || p.clips.find((c) => c.thumbnail)?.thumbnail;
               return (
                 <div
                   key={p.id}
@@ -66,13 +67,23 @@ export function ProjectsModal({
                       : 'bg-[#100e13] border-white/[0.07]'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white truncate">
-                      {p.name}
-                    </div>
-                    <div className="text-[11px] text-neutral-400 font-mono-tabular mt-0.5">
-                      {p.aspectRatio} · {p.clips.length} {t(lang, 'clipsLabel')}
-                      {isCurrent ? ` · ${t(lang, 'currentLabel')}` : ''}
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {coverSrc && (
+                      <img
+                        src={coverSrc}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-9 rounded-md object-cover shrink-0 border border-white/10"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate">
+                        {p.name}
+                      </div>
+                      <div className="text-[11px] text-neutral-400 font-mono-tabular mt-0.5">
+                        {p.aspectRatio} · {p.clips.length} {t(lang, 'clipsLabel')}
+                        {isCurrent ? ` · ${t(lang, 'currentLabel')}` : ''}
+                      </div>
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">

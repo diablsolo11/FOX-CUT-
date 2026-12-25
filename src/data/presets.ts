@@ -789,7 +789,7 @@ export const STICKER_PRESETS: {
 
 export interface VideoEffectPreset {
   id: string;
-  category: 'video' | 'body' | 'ai';
+  category: 'video' | 'body' | 'photo' | 'ai';
   nameAr: string;
   nameEn: string;
   previewGradient: string;
@@ -801,14 +801,19 @@ export const VIDEO_EFFECT_PRESETS: VideoEffectPreset[] = [
   { id: 'vhs', category: 'video', nameAr: 'شريط VHS قديم', nameEn: 'VHS Retro', previewGradient: 'linear-gradient(135deg, #06b6d4 0%, #db2777 100%)' },
   { id: 'glitch', category: 'video', nameAr: 'تشويش RGB غليتش', nameEn: 'RGB Glitch', previewGradient: 'linear-gradient(135deg, #ef4444 0%, #22d3ee 100%)' },
   { id: 'flash', category: 'video', nameAr: 'وميض فلاش', nameEn: 'Strobe Flash', previewGradient: 'linear-gradient(135deg, #f8fafc 0%, #475569 100%)' },
+  { id: 'vignette-dark', category: 'video', nameAr: 'إطار سينما مظلم', nameEn: 'Dark Vignette', previewGradient: 'radial-gradient(circle, #475569 25%, #020617 90%)' },
   { id: 'zoom-pulse', category: 'body', nameAr: 'نبضة إيقاع زوم', nameEn: 'Beat Zoom Pulse', previewGradient: 'linear-gradient(135deg, #f97316 0%, #7c2d12 100%)' },
   { id: 'shake', category: 'body', nameAr: 'اهتزاز أكشن', nameEn: 'Action Shake', previewGradient: 'linear-gradient(135deg, #e11d48 0%, #1e1b4b 100%)' },
-  { id: 'vignette-dark', category: 'video', nameAr: 'إطار سينما مظلم', nameEn: 'Dark Vignette', previewGradient: 'radial-gradient(circle, #475569 25%, #020617 90%)' },
+  { id: 'mirror-split', category: 'body', nameAr: 'انقسام مرآة', nameEn: 'Mirror Split', previewGradient: 'linear-gradient(90deg, #3b82f6 0%, #1d4ed8 50%, #3b82f6 100%)' },
+  { id: 'soft-focus', category: 'body', nameAr: 'تركيز حالم ناعم', nameEn: 'Dreamy Soft Focus', previewGradient: 'linear-gradient(135deg, #f472b6 0%, #312e81 100%)' },
+  { id: 'prism-split', category: 'photo', nameAr: 'انكسار منشور ثلاثي', nameEn: 'Prism Refraction', previewGradient: 'linear-gradient(135deg, #38bdf8 0%, #a855f7 50%, #f43f5e 100%)' },
+  { id: 'film-burn', category: 'photo', nameAr: 'حرق فيلم كوداك', nameEn: 'Analog Film Burn', previewGradient: 'linear-gradient(135deg, #fb923c 0%, #dc2626 55%, #111827 100%)' },
+  { id: 'chromatic-ab', category: 'photo', nameAr: 'عدسة انحراف لوني', nameEn: 'Chromatic Lens', previewGradient: 'linear-gradient(135deg, #22d3ee 0%, #1e293b 50%, #ef4444 100%)' },
+  { id: 'polaroid-glow', category: 'photo', nameAr: 'إطار بولارويد فوري', nameEn: 'Polaroid Frame', previewGradient: 'linear-gradient(180deg, #f8fafc 12%, #475569 50%, #f8fafc 88%)' },
+  { id: 'duotone-red', category: 'photo', nameAr: 'ثنائي اللون أحمر', nameEn: 'Crimson Duotone', previewGradient: 'linear-gradient(135deg, #ef4444 0%, #09090b 100%)' },
   { id: 'noir-grain', category: 'ai', nameAr: 'نوار فيلم محبب', nameEn: 'Noir Film Grain', previewGradient: 'linear-gradient(135deg, #64748b 0%, #09090b 100%)' },
   { id: 'neon-glow', category: 'ai', nameAr: 'هالة نيون متوهجة', nameEn: 'Neon Edge Glow', previewGradient: 'linear-gradient(135deg, #a855f7 0%, #06b6d4 100%)' },
-  { id: 'mirror-split', category: 'body', nameAr: 'انقسام مرآة', nameEn: 'Mirror Split', previewGradient: 'linear-gradient(90deg, #3b82f6 0%, #1d4ed8 50%, #3b82f6 100%)' },
   { id: 'warm-halation', category: 'ai', nameAr: 'توهج سينما دافئ', nameEn: 'Warm Halation', previewGradient: 'linear-gradient(135deg, #fb923c 0%, #be123c 100%)' },
-  { id: 'soft-focus', category: 'body', nameAr: 'تركيز حالم ناعم', nameEn: 'Dreamy Soft Focus', previewGradient: 'linear-gradient(135deg, #f472b6 0%, #312e81 100%)' },
 ];
 
 export const MASK_PRESETS: { id: MaskShape; nameAr: string; nameEn: string }[] = [

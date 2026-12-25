@@ -300,10 +300,27 @@ export interface TimelineClip {
   videoQualityHd?: boolean;
   stabilize?: boolean;
 
+  crop?: CropSettings;
+  chromaKey?: ChromaKeySettings;
+
   // Text / Sticker / Draw payloads
   text?: TextProperties;
   sticker?: StickerProperties;
   draw?: DrawProperties;
+}
+
+export interface CropSettings {
+  top: number;    // 0 to 45 (%)
+  right: number;  // 0 to 45 (%)
+  bottom: number; // 0 to 45 (%)
+  left: number;   // 0 to 45 (%)
+}
+
+export interface ChromaKeySettings {
+  enabled: boolean;
+  color: string;
+  threshold: number; // 10 to 90
+  softness: number;  // 5 to 60
 }
 
 export interface TrackSettings {

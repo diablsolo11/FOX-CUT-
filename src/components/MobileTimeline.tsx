@@ -30,6 +30,7 @@ interface MobileTimelineProps {
   selectedClipId: string | null;
   zoom: number;
   snapEnabled: boolean;
+  subscribePlaybackTime?: (cb: (time: number) => void) => () => void;
   onSelectClip: (clipId: string | null) => void;
   onSeek: (time: number) => void;
   onOpenAddMedia: (targetLane?: number) => void;
@@ -49,6 +50,35 @@ interface MobileTimelineProps {
     commit?: boolean
   ) => void;
 }
+
+const AudioWaveformSvg = React.memo(function AudioWaveformSvg({ waveform }: { waveform: number[] }) {
+  const pts = useMemo(() => {
+    const n = waveform.length;
+    if (n === 0) return '';
+    const step = 100 / Math.max(1, n);
+    let coords = '0,100 ';
+    for (let i = 0; i < n; i++) {
+      const h = Math.max(14, Math.round(waveform[i] * 92));
+      const x1 = (i * step).toFixed(2);
+      const x2 = ((i + 0.72) * step).toFixed(2);
+      const y = (100 - h).toFixed(0);
+      coords += `${x1},${y} ${x2},${y} ${x2},100 `;
+    }
+    coords += '100,100';
+    return coords;
+  }, [waveform]);
+
+  if (!pts) return null;
+  return (
+    <svg
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      className="absolute inset-x-1 bottom-0.5 top-2 w-[calc(100%-8px)] h-[calc(100%-10px)] opacity-85 pointer-events-none"
+    >
+      <polygon points={pts} fill="rgba(251, 146, 60, 0.85)" />
+    </svg>
+  );
+});
 
 type DragMode = 'move' | 'trim-left' | 'trim-right';
 
@@ -71,6 +101,7 @@ export function MobileTimeline({
   selectedClipId,
   zoom,
   snapEnabled,
+  subscribePlaybackTime,
   onSelectClip,
   onSeek,
   onOpenAddMedia,
@@ -87,6 +118,7 @@ export function MobileTimeline({
   onUpdateClipTiming,
 }: MobileTimelineProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const playheadRef = useRef<HTMLDivElement | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const [activeSnapSec, setActiveSnapSec] = useState<number | null>(null);
   const [hoverLaneKey, setHoverLaneKey] = useState<string | null>(null);
@@ -210,8 +242,35 @@ export function MobileTimeline({
     return arr;
   }, [timelineSeconds, tickStep]);
 
-  // Smoothly auto-follow playhead if it moves past visible viewport (paused/scrubbing/dragging stay untouched)
+  // GPU-accelerated 60fps playhead needle tracking + smooth auto-follow during playback
+  const interactionActiveRef = useRef(false);
+  interactionActiveRef.current = Boolean(scrubbing || dragInfo || pinchZoomRef.current);
+
   useEffect(() => {
+    if (!subscribePlaybackTime) return;
+    return subscribePlaybackTime((tSec) => {
+      const z = zoomRef.current;
+      if (playheadRef.current) {
+        playheadRef.current.style.transform = `translate3d(${tSec * z}px, 0, 0)`;
+      }
+      if (interactionActiveRef.current || pinchZoomRef.current) return;
+      const el = scrollRef.current;
+      if (!el) return;
+      const playheadPx = tSec * z + 80;
+      const viewLeft = el.scrollLeft;
+      const viewRight = viewLeft + el.clientWidth;
+      if (playheadPx > viewRight - 48) {
+        el.scrollLeft = Math.max(0, playheadPx - el.clientWidth * 0.35);
+      } else if (playheadPx < viewLeft + 24 && viewLeft > 0) {
+        el.scrollLeft = Math.max(0, playheadPx - 60);
+      }
+    });
+  }, [subscribePlaybackTime]);
+
+  useEffect(() => {
+    if (playheadRef.current) {
+      playheadRef.current.style.transform = `translate3d(${currentTime * zoom}px, 0, 0)`;
+    }
     if (scrubbing || dragInfo || pinchZoomRef.current) return;
     const el = scrollRef.current;
     if (!el) return;
@@ -511,6 +570,20 @@ export function MobileTimeline({
     isDraggingAudio && dragInfo && audioLaneCount === dragInfo.startAudioCount && audioLaneCount < 12
   );
 
+  // Pre-group & sort clips once per project.clips update so lane rendering does zero repeated filter/sort passes
+  const clipsByLane = useMemo(() => {
+    const map = new Map<string, TimelineClip[]>();
+    project.clips.forEach((c) => {
+      const idx = c.track === 'video' || c.track === 'overlay' ? 0 : (c.laneIndex ?? 0);
+      const key = `${c.track}-${idx}`;
+      const list = map.get(key);
+      if (list) list.push(c);
+      else map.set(key, [c]);
+    });
+    map.forEach((list) => list.sort((a, b) => a.start - b.start));
+    return map;
+  }, [project.clips]);
+
   // Build ordered dynamic lanes: T1, Vn..V2 (only when present), V1, A1..An
   const lanes: RenderedLane[] = useMemo(() => {
     const list: RenderedLane[] = [
@@ -528,7 +601,7 @@ export function MobileTimeline({
 
     // Upper video layers V(n)..V2 stacked with highest layer at top (none by default!)
     for (let i = pipLaneCount - 1; i >= 0; i--) {
-      const hasClips = project.clips.some((c) => c.track === 'pip' && (c.laneIndex ?? 0) === i);
+      const hasClips = (clipsByLane.get(`pip-${i}`)?.length ?? 0) > 0;
       list.push({
         key: `pip-${i}`,
         track: 'pip',
@@ -555,7 +628,7 @@ export function MobileTimeline({
 
     // Unlimited Audio lanes A1, A2, A3...
     for (let i = 0; i < audioLaneCount; i++) {
-      const hasClips = project.clips.some((c) => c.track === 'audio' && (c.laneIndex ?? 0) === i);
+      const hasClips = (clipsByLane.get(`audio-${i}`)?.length ?? 0) > 0;
       list.push({
         key: `audio-${i}`,
         track: 'audio',
@@ -569,7 +642,7 @@ export function MobileTimeline({
     }
 
     return list;
-  }, [pipLaneCount, audioLaneCount, project.clips, hoverLaneKey, isDraggingVideo]);
+  }, [pipLaneCount, audioLaneCount, clipsByLane, hoverLaneKey, isDraggingVideo]);
 
   return (
     <div
@@ -678,7 +751,7 @@ export function MobileTimeline({
             onPointerMove={handleRulerMove}
             onPointerUp={handleRulerUp}
             style={{ touchAction: 'none' }}
-            className="sticky top-0 z-30 h-5.5 shrink-0 bg-[#100e13]/95 backdrop-blur-sm border-b border-white/[0.08] relative cursor-ew-resize"
+            className="sticky top-0 z-30 h-5.5 shrink-0 bg-[#100e13] border-b border-white/[0.08] relative cursor-ew-resize"
           >
             {ticks.map((sec) => (
               <React.Fragment key={sec}>
@@ -704,9 +777,7 @@ export function MobileTimeline({
           {/* Unlimited Track Lanes */}
           <div className="flex-1 flex flex-col justify-start gap-1.5 pt-1.5 relative">
             {lanes.map((lane) => {
-              const clips = project.clips
-                .filter((c) => c.track === lane.track && (c.laneIndex ?? 0) === lane.laneIndex)
-                .sort((a, b) => a.start - b.start);
+              const clips = clipsByLane.get(lane.key) || [];
               const laneEnd = clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
 
               const isPipDropActive =
@@ -898,15 +969,7 @@ export function MobileTimeline({
                           )}
 
                           {clip.track === 'audio' && clip.waveform && (
-                            <div className="absolute inset-x-1 bottom-0.5 top-2 flex items-end gap-[2px] opacity-85 pointer-events-none">
-                              {clip.waveform.map((p, idx) => (
-                                <div
-                                  key={idx}
-                                  className="flex-1 bg-orange-400/85 rounded-t-[1px]"
-                                  style={{ height: `${Math.max(16, Math.round(p * 100))}%` }}
-                                />
-                              ))}
-                            </div>
+                            <AudioWaveformSvg waveform={clip.waveform} />
                           )}
 
                           {(clip.track === 'video' || clip.track === 'pip') && clip.transitionIn !== 'none' && (
@@ -1055,9 +1118,13 @@ export function MobileTimeline({
             />
           )}
 
-          {/* Magnetic Draggable Red Playhead Needle */}
+          {/* Magnetic Draggable Red Playhead Needle (GPU translate3d @ 60fps) */}
           <div
-            style={{ transform: `translateX(${currentTime * zoom}px)` }}
+            ref={playheadRef}
+            style={{
+              transform: `translate3d(${currentTime * zoom}px, 0, 0)`,
+              willChange: 'transform',
+            }}
             className="absolute top-0 bottom-0 left-20 pointer-events-none z-35"
           >
             <div

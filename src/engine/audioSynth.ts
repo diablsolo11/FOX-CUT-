@@ -1848,6 +1848,103 @@ class StudioAudioEngine {
       }
     }
   }
+
+  /**
+   * Analyzes decoded AudioBuffer (or media audio stream via AudioBuffer) using
+   * 25ms RMS energy onset flux & adaptive local peak picking to detect real musical beats.
+   */
+  public async detectBeatsForClip(
+    clip: {
+      src?: string;
+      synthPresetId?: SynthAudioPresetId;
+      trimStart?: number;
+      duration: number;
+      speed?: number;
+    },
+    sensitivity: 'low' | 'medium' | 'high' = 'medium'
+  ): Promise<number[]> {
+    const buffer = await this.getBufferForClip(clip);
+    if (!buffer || buffer.length < 256) return [];
+
+    const sr = buffer.sampleRate;
+    const ch0 = buffer.getChannelData(0);
+    const ch1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : null;
+
+    const speed = Math.max(0.25, clip.speed || 1);
+    const trimStart = Math.max(0, clip.trimStart || 0);
+    const srcSpan = Math.min(buffer.duration - trimStart, clip.duration * speed);
+    if (srcSpan < 0.25) return [];
+
+    const startSample = Math.max(0, Math.floor(trimStart * sr));
+    const endSample = Math.min(buffer.length, Math.floor((trimStart + srcSpan) * sr));
+    const winSec = 0.025; // 25ms frames
+    const winSamples = Math.max(64, Math.floor(sr * winSec));
+    const step = Math.max(1, Math.floor(winSamples / 28)); // sample stride for ultra-fast mobile analysis
+    const totalFrames = Math.floor((endSample - startSample) / winSamples);
+    if (totalFrames < 4) return [];
+
+    const rms = new Float32Array(totalFrames);
+    for (let f = 0; f < totalFrames; f++) {
+      const fStart = startSample + f * winSamples;
+      let sum = 0;
+      let count = 0;
+      for (let i = fStart; i < fStart + winSamples && i < endSample; i += step) {
+        const s = ch1 ? (ch0[i] + ch1[i]) * 0.5 : ch0[i];
+        sum += s * s;
+        count++;
+      }
+      rms[f] = count > 0 ? Math.sqrt(sum / count) : 0;
+    }
+
+    // Positive onset energy flux
+    const flux = new Float32Array(totalFrames);
+    for (let f = 1; f < totalFrames; f++) {
+      const diff = rms[f] - rms[f - 1];
+      flux[f] = diff > 0 ? diff : 0;
+    }
+
+    const stdMult = sensitivity === 'low' ? 1.55 : sensitivity === 'high' ? 0.75 : 1.1;
+    const minGapSec = sensitivity === 'low' ? 0.42 : sensitivity === 'high' ? 0.22 : 0.3;
+    const halfWinFrames = Math.max(4, Math.round(0.6 / winSec));
+
+    const beats: number[] = [];
+    let lastBeatClipSec = -1;
+
+    for (let f = 1; f < totalFrames - 1; f++) {
+      if (flux[f] <= flux[f - 1] || flux[f] < flux[f + 1]) continue;
+
+      const wStart = Math.max(0, f - halfWinFrames);
+      const wEnd = Math.min(totalFrames - 1, f + halfWinFrames);
+      let mean = 0;
+      const len = wEnd - wStart + 1;
+      for (let j = wStart; j <= wEnd; j++) mean += flux[j];
+      mean /= len;
+
+      let variance = 0;
+      for (let j = wStart; j <= wEnd; j++) {
+        const d = flux[j] - mean;
+        variance += d * d;
+      }
+      const std = Math.sqrt(variance / len);
+      const threshold = Math.max(0.004, mean + stdMult * std);
+
+      if (flux[f] > threshold) {
+        const srcSec = f * winSec;
+        const clipSec = Number((srcSec / speed).toFixed(2));
+        if (
+          clipSec >= 0.08 &&
+          clipSec <= clip.duration - 0.05 &&
+          (lastBeatClipSec < 0 || clipSec - lastBeatClipSec >= minGapSec)
+        ) {
+          beats.push(clipSec);
+          lastBeatClipSec = clipSec;
+          if (beats.length >= 120) break;
+        }
+      }
+    }
+
+    return beats;
+  }
 }
 
 export const audioEngine = new StudioAudioEngine();

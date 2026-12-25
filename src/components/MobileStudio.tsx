@@ -42,7 +42,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import { BG_SWATCH_COLORS } from '../data/presets';
+import { BG_SWATCH_COLORS, DEFAULT_AUDIO_FX } from '../data/presets';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
@@ -90,6 +90,8 @@ interface MobileStudioProps {
   onToggleMute: () => void;
   onToggleMuteVideoTrack: () => void;
   onCaptureCover: () => string | null;
+  onSetCoverImage: (file: File) => Promise<string | null>;
+  subscribePlaybackTime?: (cb: (time: number) => void) => () => void;
   onToggleSnap: () => void;
   onChangeZoom: (zoom: number) => void;
   onAlignClips: () => void;
@@ -112,7 +114,7 @@ interface MobileStudioProps {
   onFreezeFrameAtPlayhead: () => boolean;
   onSaveDrawStrokes: (strokes: DrawStroke[]) => void;
   onAddRecordedAudio: (blob: Blob, targetLane?: number) => void;
-  onAddTtsAudio: (text: string, speechLang: 'ar' | 'en' | 'fr') => void;
+  onAddTtsAudio: (text: string, speechLang: 'ar' | 'en' | 'fr', tone?: 'neutral' | 'deep' | 'bright') => void;
   onAddMediaToTimeline: (asset: MediaAsset, targetLane?: number) => void;
   onAddMediaAsPip: (asset: MediaAsset, targetLane?: number) => void;
   onAddTrackLane: (track: 'pip' | 'audio') => void;
@@ -168,6 +170,8 @@ export function MobileStudio({
   onToggleMute,
   onToggleMuteVideoTrack,
   onCaptureCover,
+  onSetCoverImage,
+  subscribePlaybackTime,
   onToggleSnap,
   onChangeZoom,
   onAlignClips,
@@ -206,9 +210,11 @@ export function MobileStudio({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 320 });
   const [activeSheet, setActiveSheet] = useState<MobileSheetType>(null);
   const [effectsTab, setEffectsTab] = useState<EffectsCategoryTab>('all');
+  const [audioFxFocus, setAudioFxFocus] = useState<'noise' | 'effects'>('noise');
   const [rootSubmenu, setRootSubmenu] = useState<RootSubmenu>(null);
   const [targetLane, setTargetLane] = useState<number>(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -299,6 +305,23 @@ export function MobileStudio({
     fittedW = fittedH * targetRatio;
   }
 
+  const latestRenderArgsRef = useRef({
+    project,
+    width: dims.width,
+    height: dims.height,
+    mediaCache,
+    selectedClipId,
+    dragState,
+  });
+  latestRenderArgsRef.current = {
+    project,
+    width: dims.width,
+    height: dims.height,
+    mediaCache,
+    selectedClipId,
+    dragState,
+  };
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -312,6 +335,28 @@ export function MobileStudio({
       snapGuideY: dragState?.snapY,
     });
   }, [project, currentTime, dims.width, dims.height, mediaCache, mediaVersion, selectedClipId, dragState]);
+
+  useEffect(() => {
+    if (!subscribePlaybackTime) return;
+    return subscribePlaybackTime((tSec) => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        if (ctx) {
+          const args = latestRenderArgsRef.current;
+          renderFrameToCanvas(ctx, args.project, tSec, args.width, args.height, args.mediaCache, {
+            selectedClipId: args.selectedClipId,
+            showGuides: Boolean(args.dragState && args.dragState.mode === 'move'),
+            snapGuideX: args.dragState?.snapX,
+            snapGuideY: args.dragState?.snapY,
+          });
+        }
+      }
+      if (timecodeRef.current) {
+        timecodeRef.current.textContent = formatTimecode(tSec);
+      }
+    });
+  }, [subscribePlaybackTime]);
 
   // Render live drawing preview canvas when in Draw Mode
   useEffect(() => {
@@ -566,7 +611,9 @@ export function MobileStudio({
         snapY = true;
       }
     }
-    setDragState((prev) => (prev ? { ...prev, snapX, snapY } : null));
+    setDragState((prev) =>
+      prev && (prev.snapX !== snapX || prev.snapY !== snapY) ? { ...prev, snapX, snapY } : prev
+    );
     onUpdateClip(dragState.clipId, (c) => ({ ...c, x: nextX, y: nextY }), false);
   };
 
@@ -886,7 +933,9 @@ export function MobileStudio({
         dir="ltr"
       >
         <div className="flex items-center gap-1 font-mono-tabular text-[11px] min-w-[112px]">
-          <span className="text-[#f24957] font-semibold">{formatTimecode(currentTime)}</span>
+          <span ref={timecodeRef} className="text-[#f24957] font-semibold">
+            {formatTimecode(currentTime)}
+          </span>
           <span className="text-neutral-600">/</span>
           <span className="text-neutral-400">{formatTimecode(totalDuration)}</span>
         </div>
@@ -1017,6 +1066,7 @@ export function MobileStudio({
           project={project}
           lang={lang}
           currentTime={currentTime}
+          subscribePlaybackTime={subscribePlaybackTime}
           totalDuration={totalDuration}
           selectedClipId={selectedClipId}
           zoom={zoom}
@@ -1041,8 +1091,10 @@ export function MobileStudio({
           onOpenAddText={() => setActiveSheet('text')}
           onToggleMuteVideoTrack={onToggleMuteVideoTrack}
           onCaptureCover={() => {
-            const thumb = onCaptureCover();
-            if (thumb) showToast(t(lang, 'coverSavedToast'));
+            if (!project.coverThumbnail) {
+              onCaptureCover();
+            }
+            setActiveSheet('cover');
           }}
           onAddTrackLane={onAddTrackLane}
           onRemoveTrackLane={onRemoveTrackLane}
@@ -1100,7 +1152,7 @@ export function MobileStudio({
                     if (onExtractAudioFromActive()) showToast(t(lang, 'audioExtractedToast'));
                   })}
                   {renderToolBtn('record', t(lang, 'capRecord'), <Mic className="w-5 h-5 text-[#f24957]" />, () =>
-                    setActiveSheet('audio')
+                    setActiveSheet('record')
                   )}
                   {renderToolBtn(
                     'tts',
@@ -1129,7 +1181,7 @@ export function MobileStudio({
                     setIsDrawMode(true)
                   )}
                   {renderToolBtn('text-tpl', t(lang, 'capTextTemplate'), <Sparkles className="w-5 h-5" />, () =>
-                    setActiveSheet('text')
+                    setActiveSheet('text_template')
                   )}
                   {renderToolBtn('text-fx', t(lang, 'capTextFx'), <Wand2 className="w-5 h-5" />, () =>
                     setActiveSheet('text_fx')
@@ -1161,7 +1213,7 @@ export function MobileStudio({
                     'pfx',
                     t(lang, 'capPhotoEffects'),
                     <ImageIcon className="w-5 h-5" />,
-                    () => openEffectsCategory('ai')
+                    () => openEffectsCategory('photo')
                   )}
                   {renderToolBtn('aifx', t(lang, 'capAiEffects'), <Wand2 className="w-5 h-5" />, () =>
                     openEffectsCategory('ai')
@@ -1220,8 +1272,20 @@ export function MobileStudio({
                 {renderToolBtn('beats', t(lang, 'capBeats'), <AudioWaveform className="w-5 h-5" />, () =>
                   setActiveSheet('beats')
                 )}
-                {renderToolBtn('crop', t(lang, 'capCrop'), <Crop className="w-5 h-5" />, () =>
-                  setActiveSheet('crop')
+                {renderToolBtn(
+                  'crop',
+                  t(lang, 'capCrop'),
+                  <Crop className="w-5 h-5" />,
+                  () => setActiveSheet('crop'),
+                  {
+                    active: Boolean(
+                      selectedClip.crop &&
+                        (selectedClip.crop.top > 0 ||
+                          selectedClip.crop.bottom > 0 ||
+                          selectedClip.crop.left > 0 ||
+                          selectedClip.crop.right > 0)
+                    ),
+                  }
                 )}
                 {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
                 {renderToolBtn('rep', t(lang, 'capReplace'), <RefreshCw className="w-5 h-5" />, () =>
@@ -1264,8 +1328,12 @@ export function MobileStudio({
                     ),
                   { active: Boolean(selectedClip.videoQualityHd) }
                 )}
-                {renderToolBtn('rmbg', t(lang, 'capRemoveBg'), <UserCheck className="w-5 h-5" />, () =>
-                  setActiveSheet('background')
+                {renderToolBtn(
+                  'rmbg',
+                  t(lang, 'capRemoveBg'),
+                  <UserCheck className="w-5 h-5" />,
+                  () => setActiveSheet('remove_bg'),
+                  { active: Boolean(selectedClip.chromaKey?.enabled) }
                 )}
                 {renderToolBtn('opac', t(lang, 'capOpacity'), <Droplets className="w-5 h-5" />, () =>
                   setActiveSheet('opacity')
@@ -1302,26 +1370,63 @@ export function MobileStudio({
                       'iso-v',
                       t(lang, 'capIsolateVoice'),
                       <ShieldCheck className="w-5 h-5" />,
-                      () => setActiveSheet('audio_fx'),
+                      () => {
+                        const nextVal = !selectedClip.audioFx?.denoise;
+                        onUpdateClip(
+                          selectedClip.id,
+                          (c) => ({
+                            ...c,
+                            audioFx: {
+                              ...(c.audioFx || DEFAULT_AUDIO_FX),
+                              denoise: nextVal,
+                              denoiseStrength: c.audioFx?.denoiseStrength ?? 82,
+                            },
+                          }),
+                          true
+                        );
+                        if (nextVal) showToast(t(lang, 'voiceIsolateOnToast'));
+                      },
                       { active: Boolean(selectedClip.audioFx?.denoise) }
                     )}
                     {renderToolBtn(
                       'red-n',
                       t(lang, 'capReduceNoise'),
                       <AudioWaveform className="w-5 h-5" />,
-                      () => setActiveSheet('audio_fx')
+                      () => {
+                        setAudioFxFocus('noise');
+                        setActiveSheet('audio_fx');
+                      },
+                      { active: Boolean(selectedClip.audioFx?.denoise) }
                     )}
                     {renderToolBtn(
                       'aud-fx',
                       t(lang, 'capAudioEffects'),
                       <Wand2 className="w-5 h-5" />,
-                      () => setActiveSheet('audio_fx')
+                      () => {
+                        setAudioFxFocus('effects');
+                        setActiveSheet('audio_fx');
+                      },
+                      { active: Boolean(selectedClip.audioFx?.voiceEffect && selectedClip.audioFx.voiceEffect !== 'none') }
                     )}
                     {renderToolBtn(
                       'enh-v',
                       t(lang, 'capEnhanceVoice'),
                       <Mic className="w-5 h-5" />,
-                      () => setActiveSheet('audio_fx'),
+                      () => {
+                        const nextVal = !selectedClip.audioFx?.voiceEnhance;
+                        onUpdateClip(
+                          selectedClip.id,
+                          (c) => ({
+                            ...c,
+                            audioFx: {
+                              ...(c.audioFx || DEFAULT_AUDIO_FX),
+                              voiceEnhance: nextVal,
+                            },
+                          }),
+                          true
+                        );
+                        if (nextVal) showToast(t(lang, 'voiceEnhanceOnToast'));
+                      },
                       { active: Boolean(selectedClip.audioFx?.voiceEnhance) }
                     )}
                   </>
@@ -1341,8 +1446,12 @@ export function MobileStudio({
                     ),
                   { active: Boolean(selectedClip.reversed) }
                 )}
-                {renderToolBtn('mask', t(lang, 'capMask'), <Square className="w-5 h-5" />, () =>
-                  setActiveSheet('mask')
+                {renderToolBtn(
+                  'mask',
+                  t(lang, 'capMask'),
+                  <Square className="w-5 h-5" />,
+                  () => setActiveSheet('mask'),
+                  { active: Boolean(selectedClip.mask && selectedClip.mask.shape !== 'none') }
                 )}
               </>
             )}
@@ -1415,7 +1524,10 @@ export function MobileStudio({
                   'aud-fx',
                   t(lang, 'capAudioEffects'),
                   <ShieldCheck className="w-5 h-5" />,
-                  () => setActiveSheet('audio_fx')
+                  () => {
+                    setAudioFxFocus('effects');
+                    setActiveSheet('audio_fx');
+                  }
                 )}
                 {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
                 {renderToolBtn(
@@ -1438,11 +1550,23 @@ export function MobileStudio({
       <MobileBottomSheet
         sheet={activeSheet}
         effectsInitialTab={effectsTab}
+        audioFxFocus={audioFxFocus}
         lang={lang}
         project={project}
         uploadedAssets={uploadedAssets}
         selectedClip={selectedClip}
         currentTime={currentTime}
+        onSeek={onSeek}
+        onCaptureCover={() => {
+          const thumb = onCaptureCover();
+          if (thumb) showToast(t(lang, 'coverSavedToast'));
+          return thumb;
+        }}
+        onSetCoverImage={async (file) => {
+          const thumb = await onSetCoverImage(file);
+          if (thumb) showToast(t(lang, 'coverSavedToast'));
+          return thumb;
+        }}
         onClose={() => setActiveSheet(null)}
         onImportFiles={(files, autoAdd, track) => onImportFiles(files, autoAdd, track, targetLane)}
         onReplaceClipWithFiles={onReplaceClipWithFiles}

@@ -25,6 +25,7 @@ interface PreviewPlayerProps {
   selectedClipId: string | null;
   mediaCache: MediaCache;
   mediaVersion: number;
+  subscribePlaybackTime?: (cb: (time: number) => void) => () => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onToggleMute: () => void;
@@ -48,6 +49,7 @@ export function PreviewPlayer({
   selectedClipId,
   mediaCache,
   mediaVersion,
+  subscribePlaybackTime,
   onTogglePlay,
   onSeek,
   onToggleMute,
@@ -59,6 +61,7 @@ export function PreviewPlayer({
 }: PreviewPlayerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const timecodeRef = useRef<HTMLSpanElement | null>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
     mode: 'move' | 'resize';
@@ -73,6 +76,22 @@ export function PreviewPlayer({
   } | null>(null);
 
   const dims = getCanvasDimensions(project.aspectRatio, 'preview');
+  const latestRenderArgsRef = useRef({
+    project,
+    width: dims.width,
+    height: dims.height,
+    mediaCache,
+    selectedClipId,
+    dragState,
+  });
+  latestRenderArgsRef.current = {
+    project,
+    width: dims.width,
+    height: dims.height,
+    mediaCache,
+    selectedClipId,
+    dragState,
+  };
 
   // Render frame whenever time, project, selection, or media loads
   useEffect(() => {
@@ -88,6 +107,27 @@ export function PreviewPlayer({
       snapGuideY: dragState?.snapY,
     });
   }, [project, currentTime, dims.width, dims.height, mediaCache, mediaVersion, selectedClipId, dragState]);
+
+  // 60fps direct playback subscription (bypasses React tree renders for buttery-smooth FPS)
+  useEffect(() => {
+    if (!subscribePlaybackTime) return;
+    return subscribePlaybackTime((tSec) => {
+      if (timecodeRef.current) {
+        timecodeRef.current.textContent = formatTimecode(tSec);
+      }
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      if (!ctx) return;
+      const args = latestRenderArgsRef.current;
+      renderFrameToCanvas(ctx, args.project, tSec, args.width, args.height, args.mediaCache, {
+        selectedClipId: args.selectedClipId,
+        showGuides: Boolean(args.dragState && args.dragState.mode === 'move'),
+        snapGuideX: args.dragState?.snapX,
+        snapGuideY: args.dragState?.snapY,
+      });
+    });
+  }, [subscribePlaybackTime]);
 
   const findHitOverlay = (normX: number, normY: number): TimelineClip | null => {
     // 1. Check top Text/Sticker overlay track first
@@ -356,7 +396,9 @@ export function PreviewPlayer({
       >
         {/* Timecode readout */}
         <div className="flex items-center gap-1.5 font-mono-tabular text-xs min-w-[140px]">
-          <span className="text-[#f24957] font-semibold">{formatTimecode(currentTime)}</span>
+          <span ref={timecodeRef} className="text-[#f24957] font-semibold">
+            {formatTimecode(currentTime)}
+          </span>
           <span className="text-neutral-600">/</span>
           <span className="text-neutral-400">{formatTimecode(totalDuration)}</span>
         </div>
