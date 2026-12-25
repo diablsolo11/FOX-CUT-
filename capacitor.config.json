@@ -1,0 +1,12 @@
+{
+  "appId": "com.redfox.foxcut",
+  "appName": "FoxCut",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "backgroundColor": "#0c0b0e",
+    "allowMixedContent": true
+  }
+}
