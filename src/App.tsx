@@ -10,6 +10,7 @@ import { SplashScreen } from './components/SplashScreen';
 import { ProjectsModal, ShortcutsModal } from './components/StudioModals';
 import { Timeline } from './components/Timeline';
 import { TopBar } from './components/TopBar';
+import { AppUpdaterModal } from './components/AppUpdaterModal';
 import {
   createBaseClip,
   createBlankProject,
@@ -1800,6 +1801,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* In-App APK Self-Update Modal & Background Checker */}
+      <AppUpdaterModal />
     </>
   );
 }
