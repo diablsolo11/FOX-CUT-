@@ -5,7 +5,13 @@ on:
     branches:
       - main
       - master
+    paths-ignore:
+      - 'version.json'
+      - 'public/version.json'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-android-apk:
@@ -15,6 +21,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -26,6 +34,16 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Compute dynamic app version
+        run: |
+          APP_VERSION_CODE=$((GITHUB_RUN_NUMBER + 10))
+          APP_VERSION_NAME="2.6.${GITHUB_RUN_NUMBER}"
+          RELEASE_TAG="v${APP_VERSION_NAME}"
+          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
+          echo "Building FoxCut versionCode=${APP_VERSION_CODE} versionName=${APP_VERSION_NAME}"
 
       - name: Accept Android SDK licenses
         run: |
@@ -41,6 +59,9 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build web assets
+        env:
+          VITE_GITHUB_REPO: ${{ github.repository }}
+          VITE_GITHUB_BRANCH: ${{ github.ref_name }}
         run: npm run build
 
       - name: Install Capacitor Android and native plugins
@@ -48,7 +69,8 @@ jobs:
 
       - name: Initialize Android project and sync assets
         run: |
-          if [ ! -d "android" ]; then
+          if [ ! -f "android/gradlew" ]; then
+            rm -rf android
             npx cap add android
           fi
           npx cap sync android
@@ -69,7 +91,10 @@ jobs:
             echo "Signing secrets missing; falling back to debug APK."
           fi
 
-      - name: Configure Android permissions, Wake Lock, and Signing
+      - name: Configure Android permissions, Wake Lock, Updater, and Signing
+        env:
+          APP_VERSION_CODE: ${{ env.APP_VERSION_CODE }}
+          APP_VERSION_NAME: ${{ env.APP_VERSION_NAME }}
         run: node scripts/configure-android.mjs
 
       - name: Generate custom RED FOX Android launcher icons
@@ -111,10 +136,13 @@ jobs:
         run: |
           mkdir -p release-apk
           if [ "$HAS_SIGNING" = "true" ] && [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk release-apk/FoxCut-RED-FOX-signed.apk
+            APK_NAME="FoxCut-RED-FOX-signed.apk"
+            cp android/app/build/outputs/apk/release/app-release.apk "release-apk/${APK_NAME}"
           else
-            cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/FoxCut-RED-FOX-debug.apk
+            APK_NAME="FoxCut-RED-FOX-debug.apk"
+            cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/${APK_NAME}"
           fi
+          echo "APK_NAME=${APK_NAME}" >> "$GITHUB_ENV"
           ls -lh release-apk/
 
       - name: Upload FoxCut Signed Android APK Artifact
@@ -123,3 +151,38 @@ jobs:
           name: FoxCut-RED-FOX-APK
           path: release-apk/*.apk
           retention-days: 30
+
+      - name: Publish GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          gh release delete "${RELEASE_TAG}" --yes 2>/dev/null || true
+          gh release create "${RELEASE_TAG}" "release-apk/${APK_NAME}" \
+            --title "FoxCut ${RELEASE_TAG}" \
+            --notes "إصدار جديد من تطبيق FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
+
+      - name: Auto-update version.json and push to branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+          node -e '
+            const fs = require("fs");
+            const payload = {
+              latest_version_code: Number(process.env.APP_VERSION_CODE),
+              latest_version_name: process.env.RELEASE_TAG,
+              changelog: "تحديث جديد لـ FoxCut (" + process.env.RELEASE_TAG + "): تحسين سرعة التصدير، حفظ مباشر في المعرض، وتحديث ذاتي داخل التطبيق.",
+              download_url: process.env.DOWNLOAD_URL
+            };
+            const json = JSON.stringify(payload, null, 2) + "\n";
+            fs.writeFileSync("version.json", json);
+            fs.writeFileSync("public/version.json", json);
+          '
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add version.json public/version.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update version.json to ${RELEASE_TAG} [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}"
+          fi

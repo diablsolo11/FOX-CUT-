@@ -1,6 +1,6 @@
 {
-  "latest_version_code": 2,
-  "latest_version_name": "v2.6.5",
-  "changelog": "تحديث جديد وكبير يضم تحسينات في المونتاج، سرعة تصدير الفيديوهات بدقة عالية، وتثبيت التحديث الذاتي داخل التطبيق مع شريط تقدم دقيق.",
-  "download_url": "https://github.com/redfox/foxcut/releases/latest/download/app-release.apk"
+  "latest_version_code": 1,
+  "latest_version_name": "v2.6.0",
+  "changelog": "تحسين سرعة التصدير، حفظ مباشر في المعرض (Movies/FoxCut)، وميزة التحديث الذاتي داخل التطبيق.",
+  "download_url": ""
 }

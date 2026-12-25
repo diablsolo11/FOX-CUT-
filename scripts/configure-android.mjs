@@ -1,30 +1,46 @@
 import fs from 'fs';
 
+// Guard: Only run Android configuration when Capacitor has generated the real android/ project
+const androidMainDir = 'android/app/src/main';
+if (!fs.existsSync(androidMainDir)) {
+  console.log('Skipping configure-android.mjs: android/app/src/main does not exist yet.');
+  process.exit(0);
+}
+
 // 1. Configure AndroidManifest.xml permissions & FileProvider
-const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+const manifestPath = `${androidMainDir}/AndroidManifest.xml`;
 if (fs.existsSync(manifestPath)) {
   let xml = fs.readFileSync(manifestPath, 'utf8');
-  if (!xml.includes('REQUEST_INSTALL_PACKAGES')) {
-    const perms = [
-      '    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
-      '    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
-      '    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
-      '    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />',
-      '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
-      '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
-      '    <uses-permission android:name="android.permission.CAMERA" />',
-      '    <uses-permission android:name="android.permission.RECORD_AUDIO" />',
-      '    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-      '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
-      '    <uses-permission android:name="android.permission.INTERNET" />',
-      '    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
-    ].join('\n');
-    xml = xml.replace('<application', `${perms}\n    <application`);
+  const requiredPermissions = [
+    '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />',
+    '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
+    '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
+    '<uses-permission android:name="android.permission.CAMERA" />',
+    '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+    '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
+  ];
+
+  const missingPerms = requiredPermissions.filter((perm) => {
+    const match = perm.match(/android:name="([^"]+)"/);
+    return match ? !xml.includes(match[1]) : false;
+  });
+
+  if (missingPerms.length > 0) {
+    const permBlock = missingPerms.map((p) => `    ${p}`).join('\n');
+    xml = xml.replace('<application', `${permBlock}\n    <application`);
   }
+
   if (!xml.includes('requestLegacyExternalStorage')) {
     xml = xml.replace('<application', '<application android:requestLegacyExternalStorage="true"');
   }
-  if (!xml.includes('FileProvider')) {
+
+  if (!xml.includes('androidx.core.content.FileProvider')) {
     const providerBlock = [
       '        <provider',
       '            android:name="androidx.core.content.FileProvider"',
@@ -39,28 +55,31 @@ if (fs.existsSync(manifestPath)) {
     ].join('\n');
     xml = xml.replace('</application>', providerBlock);
   }
+
   fs.writeFileSync(manifestPath, xml);
   console.log('Configured AndroidManifest.xml permissions & FileProvider.');
 }
 
-// 2. Ensure res/xml/file_paths.xml exists
-const xmlDirPath = 'android/app/src/main/res/xml';
+// 2. Write res/xml/file_paths.xml (keeps Capacitor external-path + adds cache-path for APK self-update)
+const xmlDirPath = `${androidMainDir}/res/xml`;
 if (!fs.existsSync(xmlDirPath)) {
   fs.mkdirSync(xmlDirPath, { recursive: true });
 }
 const filePathsContent = [
   '<?xml version="1.0" encoding="utf-8"?>',
   '<paths xmlns:android="http://schemas.android.com/apk/res/android">',
+  '    <external-path name="my_images" path="." />',
   '    <cache-path name="shared_apk_cache" path="." />',
   '    <external-cache-path name="external_cache_path" path="." />',
   '    <files-path name="internal_files" path="." />',
   '</paths>',
+  '',
 ].join('\n');
 fs.writeFileSync(`${xmlDirPath}/file_paths.xml`, filePathsContent);
-console.log('Created file_paths.xml.');
+console.log('Configured res/xml/file_paths.xml.');
 
 // 3. Inject native KeepAwake, MediaSaver, and AppUpdater bridges into MainActivity.java
-const mainActPath = 'android/app/src/main/java/com/redfox/foxcut/MainActivity.java';
+const mainActPath = `${androidMainDir}/java/com/redfox/foxcut/MainActivity.java`;
 if (fs.existsSync(mainActPath)) {
   const mainActivityCode = [
     'package com.redfox.foxcut;',
@@ -74,6 +93,7 @@ if (fs.existsSync(mainActPath)) {
     'import android.os.Bundle;',
     'import android.os.Environment;',
     'import android.provider.MediaStore;',
+    'import android.provider.Settings;',
     'import android.util.Base64;',
     'import android.view.WindowManager;',
     'import android.webkit.JavascriptInterface;',
@@ -89,6 +109,7 @@ if (fs.existsSync(mainActPath)) {
     'import java.net.URL;',
     'import java.util.UUID;',
     'import java.util.concurrent.ConcurrentHashMap;',
+    'import org.json.JSONObject;',
     '',
     'public class MainActivity extends BridgeActivity {',
     '    private static class SaveSession {',
@@ -128,9 +149,16 @@ if (fs.existsSync(mainActPath)) {
     '        @JavascriptInterface',
     '        public int getVersionCode() {',
     '            try {',
-    '                return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;',
-    '            } catch (Exception e) {',
-    '                return 1;',
+    '                return BuildConfig.VERSION_CODE;',
+    '            } catch (Throwable ignored) {',
+    '                try {',
+    '                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {',
+    '                        return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();',
+    '                    }',
+    '                    return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;',
+    '                } catch (Exception e) {',
+    '                    return 1;',
+    '                }',
     '            }',
     '        }',
     '',
@@ -146,82 +174,121 @@ if (fs.existsSync(mainActPath)) {
     '        public void requestInstallPermission() {',
     '            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {',
     '                try {',
-    '                    Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,',
-    '                            Uri.parse("package:" + getPackageName()));',
+    '                    Intent intent = new Intent(',
+    '                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,',
+    '                        Uri.parse("package:" + getPackageName())',
+    '                    );',
+    '                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);',
     '                    startActivity(intent);',
-    '                } catch (Exception e) {',
-    '                    // ignore',
-    '                }',
+    '                } catch (Exception ignored) {}',
     '            }',
+    '        }',
+    '',
+    '        private void emitProgress(final int pct, final long downloaded, final long total, final boolean done) {',
+    '            if (getBridge() == null || getBridge().getWebView() == null) return;',
+    '            final String js = "window.onApkDownloadProgress && window.onApkDownloadProgress(" + pct + "," + downloaded + "," + total + "," + (done ? "true" : "false") + ")";',
+    '            getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));',
+    '        }',
+    '',
+    '        private void emitError(final String message) {',
+    '            if (getBridge() == null || getBridge().getWebView() == null) return;',
+    '            final String quoted = JSONObject.quote(message != null ? message : "Download failed");',
+    '            final String js = "window.onApkDownloadError && window.onApkDownloadError(" + quoted + ")";',
+    '            getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));',
+    '        }',
+    '',
+    '        private HttpURLConnection openConnectionWithRedirects(String urlStr) throws Exception {',
+    '            String currentUrl = urlStr;',
+    '            for (int redirects = 0; redirects < 6; redirects++) {',
+    '                URL url = new URL(currentUrl);',
+    '                HttpURLConnection conn = (HttpURLConnection) url.openConnection();',
+    '                conn.setInstanceFollowRedirects(true);',
+    '                conn.setConnectTimeout(15000);',
+    '                conn.setReadTimeout(30000);',
+    '                conn.setRequestProperty("User-Agent", "FoxCut-Android-Updater");',
+    '                int code = conn.getResponseCode();',
+    '                if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {',
+    '                    String nextLoc = conn.getHeaderField("Location");',
+    '                    conn.disconnect();',
+    '                    if (nextLoc == null || nextLoc.isEmpty()) {',
+    '                        throw new Exception("Redirect location missing");',
+    '                    }',
+    '                    currentUrl = new URL(url, nextLoc).toString();',
+    '                    continue;',
+    '                }',
+    '                if (code >= 400) {',
+    '                    conn.disconnect();',
+    '                    throw new Exception("HTTP " + code);',
+    '                }',
+    '                return conn;',
+    '            }',
+    '            throw new Exception("Too many redirects");',
     '        }',
     '',
     '        @JavascriptInterface',
     '        public void downloadAndInstallApk(final String downloadUrl) {',
     '            new Thread(() -> {',
+    '                HttpURLConnection conn = null;',
+    '                InputStream input = null;',
+    '                OutputStream output = null;',
     '                try {',
-    '                    URL url = new URL(downloadUrl);',
-    '                    HttpURLConnection c = (HttpURLConnection) url.openConnection();',
-    '                    c.connect();',
-    '                    int length = c.getContentLength();',
-    '                    File cacheDir = getCacheDir();',
-    '                    File outputFile = new File(cacheDir, "update.apk");',
+    '                    conn = openConnectionWithRedirects(downloadUrl);',
+    '                    long totalLength = conn.getContentLengthLong();',
+    '                    File outputFile = new File(getCacheDir(), "foxcut-update.apk");',
     '                    if (outputFile.exists()) outputFile.delete();',
     '',
-    '                    InputStream input = new BufferedInputStream(c.getInputStream());',
-    '                    OutputStream output = new FileOutputStream(outputFile);',
+    '                    input = new BufferedInputStream(conn.getInputStream(), 32768);',
+    '                    output = new BufferedOutputStream(new FileOutputStream(outputFile), 32768);',
     '',
-    '                    byte[] data = new byte[8192];',
-    '                    long total = 0;',
+    '                    byte[] buffer = new byte[16384];',
+    '                    long downloaded = 0;',
     '                    int count;',
-    '                    while ((count = input.read(data)) != -1) {',
-    '                        total += count;',
-    '                        output.write(data, 0, count);',
-    '                        if (length > 0) {',
-    '                            final int progress = (int) ((total * 100) / length);',
-    '                            if (getBridge() != null && getBridge().getWebView() != null) {',
-    '                                getBridge().getWebView().post(() ->',
-    '                                    getBridge().getWebView().evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(" + progress + ", false)", null)',
-    '                                );',
-    '                            }',
+    '                    long lastEmitMs = 0;',
+    '                    emitProgress(0, 0, totalLength, false);',
+    '',
+    '                    while ((count = input.read(buffer)) != -1) {',
+    '                        output.write(buffer, 0, count);',
+    '                        downloaded += count;',
+    '                        long now = System.currentTimeMillis();',
+    '                        if (now - lastEmitMs >= 120) {',
+    '                            lastEmitMs = now;',
+    '                            int pct = totalLength > 0 ? (int) Math.min(99, (downloaded * 100L) / totalLength) : 0;',
+    '                            emitProgress(pct, downloaded, totalLength, false);',
     '                        }',
     '                    }',
     '                    output.flush();',
     '                    output.close();',
+    '                    output = null;',
     '                    input.close();',
+    '                    input = null;',
+    '                    conn.disconnect();',
+    '                    conn = null;',
     '',
-    '                    if (getBridge() != null && getBridge().getWebView() != null) {',
-    '                        getBridge().getWebView().post(() ->',
-    '                            getBridge().getWebView().evaluateJavascript("window.onApkDownloadProgress && window.onApkDownloadProgress(100, true)", null)',
-    '                        );',
-    '                    }',
+    '                    final long finalSize = downloaded;',
+    '                    emitProgress(100, finalSize, totalLength > 0 ? totalLength : finalSize, true);',
     '',
-    '                    final String path = outputFile.getAbsolutePath();',
+    '                    final File apkFile = outputFile;',
     '                    runOnUiThread(() -> {',
     '                        try {',
-    '                            File file = new File(path);',
     '                            Uri apkUri = FileProvider.getUriForFile(',
-    '                                    MainActivity.this,',
-    '                                    getPackageName() + ".fileprovider",',
-    '                                    file',
+    '                                MainActivity.this,',
+    '                                getPackageName() + ".fileprovider",',
+    '                                apkFile',
     '                            );',
     '                            Intent intent = new Intent(Intent.ACTION_VIEW);',
     '                            intent.setDataAndType(apkUri, "application/vnd.android.package-archive");',
-    '                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);',
-    '                            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);',
+    '                            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);',
     '                            startActivity(intent);',
     '                        } catch (Exception e) {',
-    '                            if (getBridge() != null && getBridge().getWebView() != null) {',
-    '                                getBridge().getWebView().evaluateJavascript("window.onApkDownloadError && window.onApkDownloadError(\\"" + e.getMessage() + "\\")", null);',
-    '                            }',
+    '                            emitError(e.getMessage());',
     '                        }',
     '                    });',
-    '',
     '                } catch (Exception e) {',
-    '                    if (getBridge() != null && getBridge().getWebView() != null) {',
-    '                        getBridge().getWebView().post(() ->',
-    '                            getBridge().getWebView().evaluateJavascript("window.onApkDownloadError && window.onApkDownloadError(\\"" + e.getMessage() + "\\")", null)',
-    '                        );',
-    '                    }',
+    '                    emitError(e.getMessage());',
+    '                } finally {',
+    '                    try { if (output != null) output.close(); } catch (Exception ignored) {}',
+    '                    try { if (input != null) input.close(); } catch (Exception ignored) {}',
+    '                    if (conn != null) conn.disconnect();',
     '                }',
     '            }).start();',
     '        }',
@@ -325,15 +392,33 @@ if (fs.existsSync(mainActPath)) {
     '',
   ].join('\n');
   fs.writeFileSync(mainActPath, mainActivityCode);
-  console.log('Injected AppUpdaterBridge into MainActivity.java.');
+  console.log('Injected KeepAwake, MediaSaver, and AppUpdater bridges into MainActivity.java.');
 }
 
-// 4. Configure Release Signing in android/app/build.gradle when keystore exists
+// 4. Configure versionCode, versionName, and Release Signing in android/app/build.gradle
 const gradlePath = 'android/app/build.gradle';
-const keystorePath = 'android/app/release-keystore.jks';
-if (fs.existsSync(gradlePath) && fs.existsSync(keystorePath)) {
+if (fs.existsSync(gradlePath)) {
   let gradle = fs.readFileSync(gradlePath, 'utf8');
-  if (!gradle.includes('signingConfigs {')) {
+
+  const envVersionCode = Number(process.env.APP_VERSION_CODE || 0);
+  const envVersionName = (process.env.APP_VERSION_NAME || '').trim();
+  if (envVersionCode > 0) {
+    gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${envVersionCode}`);
+  }
+  if (envVersionName) {
+    gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${envVersionName}"`);
+  }
+
+  // Ensure BuildConfig is generated for AGP 8+
+  if (!gradle.includes('buildFeatures')) {
+    gradle = gradle.replace(
+      'defaultConfig {',
+      'buildFeatures {\n        buildConfig true\n    }\n    defaultConfig {'
+    );
+  }
+
+  const keystorePath = 'android/app/release-keystore.jks';
+  if (fs.existsSync(keystorePath) && !gradle.includes('signingConfigs {')) {
     gradle = gradle.replace(
       /release\s*\{/,
       'release {\n            signingConfig signingConfigs.release'
@@ -350,7 +435,11 @@ if (fs.existsSync(gradlePath) && fs.existsSync(keystorePath)) {
       '    buildTypes {',
     ].join('\n');
     gradle = gradle.replace('buildTypes {', signingBlock);
-    fs.writeFileSync(gradlePath, gradle);
     console.log('Configured Gradle release signingConfigs.');
   }
+
+  fs.writeFileSync(gradlePath, gradle);
+  console.log(
+    `Updated android/app/build.gradle (versionCode=${envVersionCode || 'default'}, versionName=${envVersionName || 'default'}).`
+  );
 }
