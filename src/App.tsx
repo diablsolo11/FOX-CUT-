@@ -1816,8 +1816,8 @@ export default function App() {
         </div>
       )}
 
-      {/* In-App APK Self-Update Modal & Background Checker */}
-      <AppUpdaterModal />
+      {/* In-App APK / OTA Self-Update Modal & Background Checker */}
+      <AppUpdaterModal readyToShow={!showSplash} />
     </>
   );
 }

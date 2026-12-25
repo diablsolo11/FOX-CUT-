@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Download, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 
 interface VersionInfo {
@@ -9,16 +9,24 @@ interface VersionInfo {
   ota_bundle_url?: string;
   ota_bundle_size?: number;
   required_native_shell?: number;
+  current_version_code?: number;
+  native_shell_id?: number;
 }
 
 interface AndroidAppUpdaterBridge {
   getVersionCode?: () => number;
   getNativeShellId?: () => number;
+  acknowledgeUpdatePrompt?: () => void;
+  getPendingUpdateJson?: () => string;
   canInstallPackages?: () => boolean;
   requestInstallPermission?: () => void;
   downloadAndApplyOtaUpdate?: (zipUrl: string, targetVersionCode: number) => void;
   downloadAndInstallApk?: (url: string) => void;
   fetchText?: (url: string) => string;
+}
+
+interface AppUpdaterModalProps {
+  readyToShow?: boolean;
 }
 
 function formatSize(bytes: number): string {
@@ -29,7 +37,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function AppUpdaterModal() {
+export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const [useOtaMode, setUseOtaMode] = useState(false);
@@ -39,6 +47,7 @@ export function AppUpdaterModal() {
   const [totalBytes, setTotalBytes] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const [needsPermission, setNeedsPermission] = useState(false);
+  const dismissedVersionRef = useRef<number>(0);
 
   useEffect(() => {
     const win = window as unknown as {
@@ -49,7 +58,47 @@ export function AppUpdaterModal() {
         done?: boolean
       ) => void;
       onApkDownloadError?: (err: string) => void;
+      __foxcutNativeUpdateInfo?: (info: VersionInfo) => void;
+      __foxcutPendingNativeUpdate?: VersionInfo;
       AndroidAppUpdater?: AndroidAppUpdaterBridge;
+    };
+
+    const applyDetectedUpdate = (data: VersionInfo) => {
+      if (!data || typeof data.latest_version_code !== 'number') return;
+      if (!data.ota_bundle_url && !data.download_url) return;
+      if (dismissedVersionRef.current === data.latest_version_code) return;
+
+      const updater = win.AndroidAppUpdater;
+      let currentCode = data.current_version_code ?? 1;
+      if (updater?.getVersionCode) {
+        try {
+          currentCode = updater.getVersionCode();
+        } catch {
+          // keep fallback
+        }
+      }
+
+      if (data.latest_version_code <= currentCode) return;
+
+      const nativeShell =
+        updater?.getNativeShellId?.() ?? data.native_shell_id ?? 0;
+      const requiredShell = data.required_native_shell ?? 0;
+      const canApplyLightOta = Boolean(
+        updater?.downloadAndApplyOtaUpdate &&
+          data.ota_bundle_url &&
+          nativeShell >= requiredShell
+      );
+
+      // Tell native Android that JS modal is displaying this update so fallback AlertDialog stays hidden
+      try {
+        updater?.acknowledgeUpdatePrompt?.();
+      } catch {
+        // ignore
+      }
+
+      setUseOtaMode(canApplyLightOta);
+      setVersionInfo(data);
+      setUpdateAvailable(true);
     };
 
     win.onApkDownloadProgress = (pct, downloaded = 0, total = 0, done = false) => {
@@ -68,6 +117,25 @@ export function AppUpdaterModal() {
       );
     };
 
+    win.__foxcutNativeUpdateInfo = (info: VersionInfo) => {
+      applyDetectedUpdate(info);
+    };
+
+    // 1. Immediately check if native MainActivity already pushed an update before React mounted
+    if (win.__foxcutPendingNativeUpdate) {
+      applyDetectedUpdate(win.__foxcutPendingNativeUpdate);
+    } else if (win.AndroidAppUpdater?.getPendingUpdateJson) {
+      try {
+        const raw = win.AndroidAppUpdater.getPendingUpdateJson();
+        if (raw && raw.trim().startsWith('{')) {
+          applyDetectedUpdate(JSON.parse(raw) as VersionInfo);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    // 2. Also perform resilient JS background check (works in both native WebView & web PWA)
     const checkForUpdates = async () => {
       try {
         const updater = win.AndroidAppUpdater;
@@ -99,7 +167,7 @@ export function AppUpdaterModal() {
                 }
               }
             } catch {
-              // fall through to browser fetch
+              // fall through to fetch()
             }
           }
 
@@ -117,42 +185,40 @@ export function AppUpdaterModal() {
           }
         }
 
-        if (!data || (!data.ota_bundle_url && !data.download_url)) return;
-
-        let currentCode = 1;
-        if (updater?.getVersionCode) {
-          try {
-            currentCode = updater.getVersionCode();
-          } catch {
-            currentCode = 1;
-          }
-        }
-
-        if (data.latest_version_code > currentCode) {
-          const nativeShell = updater?.getNativeShellId?.() ?? 0;
-          const requiredShell = data.required_native_shell ?? 0;
-          const canApplyLightOta = Boolean(
-            updater?.downloadAndApplyOtaUpdate &&
-              data.ota_bundle_url &&
-              nativeShell >= requiredShell
-          );
-          setUseOtaMode(canApplyLightOta);
-          setVersionInfo(data);
-          setUpdateAvailable(true);
+        if (data) {
+          applyDetectedUpdate(data);
         }
       } catch {
         // Offline or network unavailable — stay silent
       }
     };
 
-    const timer = window.setTimeout(() => {
+    const timer1 = window.setTimeout(() => {
       void checkForUpdates();
-    }, 1200);
+    }, 900);
+    const timer2 = window.setTimeout(() => {
+      void checkForUpdates();
+    }, 4000);
+
+    const onOnline = () => {
+      void checkForUpdates();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkForUpdates();
+      }
+    };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
-      window.clearTimeout(timer);
+      window.clearTimeout(timer1);
+      window.clearTimeout(timer2);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisibility);
       delete win.onApkDownloadProgress;
       delete win.onApkDownloadError;
+      delete win.__foxcutNativeUpdateInfo;
     };
   }, []);
 
@@ -164,7 +230,7 @@ export function AppUpdaterModal() {
       window as unknown as { AndroidAppUpdater?: AndroidAppUpdaterBridge }
     ).AndroidAppUpdater;
 
-    // Path 1: Lightweight Delta OTA Update (~0.5–1.5 MB only! No full APK download, keeps offline library!)
+    // Path 1: Lightweight Delta OTA Update (~500 KB only! Keeps offline Whisper library & projects!)
     if (useOtaMode && updater?.downloadAndApplyOtaUpdate && versionInfo.ota_bundle_url) {
       setNeedsPermission(false);
       setDownloading(true);
@@ -215,17 +281,19 @@ export function AppUpdaterModal() {
     }
   };
 
-  if (!updateAvailable || !versionInfo) return null;
+  if (!readyToShow || !updateAvailable || !versionInfo) return null;
 
-  const effectiveTotal = totalBytes > 0 ? totalBytes : useOtaMode ? versionInfo.ota_bundle_size || 0 : 0;
-  const remainingBytes = effectiveTotal > 0 ? Math.max(0, effectiveTotal - downloadedBytes) : 0;
+  const effectiveTotal =
+    totalBytes > 0 ? totalBytes : useOtaMode ? versionInfo.ota_bundle_size || 0 : 0;
+  const remainingBytes =
+    effectiveTotal > 0 ? Math.max(0, effectiveTotal - downloadedBytes) : 0;
   const remainingPct = Math.max(0, 100 - progress);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/85 backdrop-blur-md p-4"
     >
       <div className="bg-[#141319] border border-[#f24957]/45 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden p-6 text-white space-y-5">
         <div className="flex items-center gap-3">
@@ -330,7 +398,10 @@ export function AppUpdaterModal() {
               </button>
               <button
                 type="button"
-                onClick={() => setUpdateAvailable(false)}
+                onClick={() => {
+                  dismissedVersionRef.current = versionInfo.latest_version_code;
+                  setUpdateAvailable(false);
+                }}
                 className="px-5 min-h-[48px] bg-[#1d202a] hover:bg-[#272b38] border border-white/10 text-neutral-300 font-bold text-xs rounded-2xl transition cursor-pointer"
               >
                 لاحقاً
