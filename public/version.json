@@ -1,6 +1,9 @@
 {
-  "latest_version_code": 27,
-  "latest_version_name": "v2.6.17",
-  "changelog": "تحديث جديد لـ FoxCut (v2.6.17): تحسين سرعة التصدير، حفظ مباشر في المعرض، وتحديث ذاتي داخل التطبيق.",
-  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.17/FoxCut-RED-FOX-signed.apk"
+  "latest_version_code": 28,
+  "latest_version_name": "v2.6.18",
+  "required_native_shell": 3,
+  "ota_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.18/foxcut-update-bundle.zip",
+  "ota_bundle_size": 14796590,
+  "changelog": "تحديث جديد لـ FoxCut (v2.6.18): تحسينات في المونتاج والتصدير، خصوصية المعرض، أزرار الرجوع والخروج، وتحديث خفيف وسريع.",
+  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.18/FoxCut-RED-FOX-signed.apk"
 }
