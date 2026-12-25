@@ -4,6 +4,7 @@ import {
   Film,
   Monitor,
   Play,
+  RefreshCw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -11,6 +12,7 @@ import { ASPECT_RATIO_OPTIONS } from '../data/presets';
 import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import { AspectRatio, EditorProject, Language, MediaAsset } from '../types/editor';
+import { triggerManualUpdateCheck } from './AppUpdaterModal';
 import { GalleryPickerModal } from './GalleryPickerModal';
 import { RedFoxLogo } from './RedFoxLogo';
 
@@ -75,6 +77,15 @@ export function HomeScreen({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={triggerManualUpdateCheck}
+              title={lang === 'ar' ? 'فحص التحديثات' : 'Check Updates'}
+              className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-bold text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-[#f24957]" />
+              <span>{lang === 'ar' ? 'تحديث' : 'Update'}</span>
+            </button>
             <button
               type="button"
               onClick={onOpenWhatsNew}
