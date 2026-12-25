@@ -4,23 +4,25 @@ import { AlertCircle, Download, ShieldAlert, Sparkles, Zap } from 'lucide-react'
 interface VersionInfo {
   latest_version_code: number;
   latest_version_name: string;
-  changelog: string;
+  web_version?: number;
+  web_bundle_url?: string;
+  web_bundle_size?: number;
+  changelog?: string;
   download_url: string;
-  ota_bundle_url?: string;
-  ota_bundle_size?: number;
-  required_native_shell?: number;
   current_version_code?: number;
+  local_web_version?: number;
   native_shell_id?: number;
 }
 
 interface AndroidAppUpdaterBridge {
   getVersionCode?: () => number;
+  getLocalWebVersion?: () => number;
   getNativeShellId?: () => number;
   acknowledgeUpdatePrompt?: () => void;
   getPendingUpdateJson?: () => string;
   canInstallPackages?: () => boolean;
   requestInstallPermission?: () => void;
-  downloadAndApplyOtaUpdate?: (zipUrl: string, targetVersionCode: number) => void;
+  downloadAndApplyOtaUpdate?: (zipUrl: string, targetWebVersion: number) => void;
   downloadAndInstallApk?: (url: string) => void;
   fetchText?: (url: string) => string;
 }
@@ -47,7 +49,7 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
   const [totalBytes, setTotalBytes] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const [needsPermission, setNeedsPermission] = useState(false);
-  const dismissedVersionRef = useRef<number>(0);
+  const dismissedKeyRef = useRef<string>('');
 
   useEffect(() => {
     const win = window as unknown as {
@@ -65,38 +67,52 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
 
     const applyDetectedUpdate = (data: VersionInfo) => {
       if (!data || typeof data.latest_version_code !== 'number') return;
-      if (!data.ota_bundle_url && !data.download_url) return;
-      if (dismissedVersionRef.current === data.latest_version_code) return;
+
+      const remoteApkVer = data.latest_version_code;
+      const remoteWebVer = typeof data.web_version === 'number' ? data.web_version : 0;
+      const dismissKey = `${remoteApkVer}:${remoteWebVer}`;
+      if (dismissedKeyRef.current === dismissKey) return;
 
       const updater = win.AndroidAppUpdater;
-      let currentCode = data.current_version_code ?? 1;
+      let currentApkVer = data.current_version_code ?? 1;
       if (updater?.getVersionCode) {
         try {
-          currentCode = updater.getVersionCode();
+          currentApkVer = updater.getVersionCode();
         } catch {
           // keep fallback
         }
       }
 
-      if (data.latest_version_code <= currentCode) return;
+      let localWebVer = data.local_web_version ?? 0;
+      if (updater?.getLocalWebVersion) {
+        try {
+          localWebVer = updater.getLocalWebVersion();
+        } catch {
+          // keep fallback
+        }
+      }
 
-      const nativeShell =
-        updater?.getNativeShellId?.() ?? data.native_shell_id ?? 0;
-      const requiredShell = data.required_native_shell ?? 0;
-      const canApplyLightOta = Boolean(
-        updater?.downloadAndApplyOtaUpdate &&
-          data.ota_bundle_url &&
-          nativeShell >= requiredShell
-      );
+      // Path 1: Full APK Update when remote.latest_version_code > currentVersionCode
+      const isApkUpdate =
+        remoteApkVer > currentApkVer && Boolean(data.download_url);
 
-      // Tell native Android that JS modal is displaying this update so fallback AlertDialog stays hidden
+      // Path 2: Lightweight Web OTA Update when APK matches and remote.web_version > localWebVersion
+      const isOtaUpdate =
+        !isApkUpdate &&
+        remoteApkVer === currentApkVer &&
+        remoteWebVer > localWebVer &&
+        Boolean(data.web_bundle_url && updater?.downloadAndApplyOtaUpdate);
+
+      if (!isApkUpdate && !isOtaUpdate) return;
+
+      // Acknowledge to native Android so the fallback AlertDialog stays hidden
       try {
         updater?.acknowledgeUpdatePrompt?.();
       } catch {
         // ignore
       }
 
-      setUseOtaMode(canApplyLightOta);
+      setUseOtaMode(isOtaUpdate);
       setVersionInfo(data);
       setUpdateAvailable(true);
     };
@@ -135,7 +151,7 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
       }
     }
 
-    // 2. Also perform resilient JS background check (works in both native WebView & web PWA)
+    // 2. Also perform resilient JS background check (works in both native WebView & web)
     const checkForUpdates = async () => {
       try {
         const updater = win.AndroidAppUpdater;
@@ -230,17 +246,22 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
       window as unknown as { AndroidAppUpdater?: AndroidAppUpdaterBridge }
     ).AndroidAppUpdater;
 
-    // Path 1: Lightweight Delta OTA Update (~500 KB only! Keeps offline Whisper library & projects!)
-    if (useOtaMode && updater?.downloadAndApplyOtaUpdate && versionInfo.ota_bundle_url) {
+    // Path 1: Lightweight Web OTA Update (dist-web.zip -> ota_tmp/ -> web_bundle_v<web_version>/)
+    if (
+      useOtaMode &&
+      updater?.downloadAndApplyOtaUpdate &&
+      versionInfo.web_bundle_url &&
+      typeof versionInfo.web_version === 'number'
+    ) {
       setNeedsPermission(false);
       setDownloading(true);
       setProgress(0);
       setDownloadedBytes(0);
-      setTotalBytes(versionInfo.ota_bundle_size || 0);
+      setTotalBytes(versionInfo.web_bundle_size || 0);
       try {
         updater.downloadAndApplyOtaUpdate(
-          versionInfo.ota_bundle_url,
-          versionInfo.latest_version_code
+          versionInfo.web_bundle_url,
+          versionInfo.web_version
         );
       } catch (err) {
         setDownloading(false);
@@ -249,7 +270,7 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
       return;
     }
 
-    // Path 2: Native APK Update (only when core Android shell updated)
+    // Path 2: Full Native APK Update
     if (updater?.downloadAndInstallApk && versionInfo.download_url) {
       if (updater.canInstallPackages && !updater.canInstallPackages()) {
         setNeedsPermission(true);
@@ -284,10 +305,13 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
   if (!readyToShow || !updateAvailable || !versionInfo) return null;
 
   const effectiveTotal =
-    totalBytes > 0 ? totalBytes : useOtaMode ? versionInfo.ota_bundle_size || 0 : 0;
+    totalBytes > 0 ? totalBytes : useOtaMode ? versionInfo.web_bundle_size || 0 : 0;
   const remainingBytes =
     effectiveTotal > 0 ? Math.max(0, effectiveTotal - downloadedBytes) : 0;
   const remainingPct = Math.max(0, 100 - progress);
+  const displayVersionLabel = useOtaMode && versionInfo.web_version
+    ? `${versionInfo.latest_version_name} · #${versionInfo.web_version}`
+    : versionInfo.latest_version_name;
 
   return (
     <div
@@ -302,34 +326,38 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
           </div>
           <div className="min-w-0">
             <h3 className="text-base font-extrabold text-white">
-              تحديث جديد متوفر ({versionInfo.latest_version_name})
+              {useOtaMode
+                ? `تحديث خفيف متوفر (${displayVersionLabel})`
+                : `تحديث جديد متوفر (${displayVersionLabel})`}
             </h3>
             <p className="text-xs text-neutral-400">
               {useOtaMode
-                ? 'تحديث خفيف وسريع ينزّل التعديلات الجديدة فقط دون إعادة تحميل التطبيق'
-                : 'إصدار أحدث من FoxCut جاهز للتحميل والتثبيت مباشرة داخل التطبيق'}
+                ? 'تحديث واجهة خفيف وسريع يُطبَّق فوراً بدون إعادة تثبيت التطبيق'
+                : 'إصدار APK أحدث من FoxCut جاهز للتحميل والتثبيت مباشرة داخل التطبيق'}
             </p>
           </div>
         </div>
 
-        {useOtaMode && versionInfo.ota_bundle_size ? (
+        {useOtaMode && versionInfo.web_bundle_size ? (
           <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
             <span className="inline-flex items-center gap-1.5 text-emerald-300 font-bold">
               <Zap className="w-4 h-4 text-emerald-400" />
               <span>حجم التحديث الخفيف فقط</span>
             </span>
             <span className="font-mono-tabular font-extrabold text-emerald-200" dir="ltr">
-              {formatSize(versionInfo.ota_bundle_size)}
+              {formatSize(versionInfo.web_bundle_size)}
             </span>
           </div>
         ) : null}
 
-        <div className="bg-[#1a1c24] rounded-2xl p-4 border border-white/[0.08] space-y-2">
-          <div className="text-xs font-bold text-[#f24957]">ما الجديد في هذا التحديث:</div>
-          <p className="text-xs text-neutral-200 leading-relaxed max-h-36 overflow-y-auto whitespace-pre-line">
-            {versionInfo.changelog}
-          </p>
-        </div>
+        {versionInfo.changelog ? (
+          <div className="bg-[#1a1c24] rounded-2xl p-4 border border-white/[0.08] space-y-2">
+            <div className="text-xs font-bold text-[#f24957]">ما الجديد في هذا التحديث:</div>
+            <p className="text-xs text-neutral-200 leading-relaxed max-h-36 overflow-y-auto whitespace-pre-line">
+              {versionInfo.changelog}
+            </p>
+          </div>
+        ) : null}
 
         {needsPermission && (
           <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-3.5 flex items-start gap-3 text-amber-200 text-xs">
@@ -399,7 +427,9 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
               <button
                 type="button"
                 onClick={() => {
-                  dismissedVersionRef.current = versionInfo.latest_version_code;
+                  const remoteWebVer =
+                    typeof versionInfo.web_version === 'number' ? versionInfo.web_version : 0;
+                  dismissedKeyRef.current = `${versionInfo.latest_version_code}:${remoteWebVer}`;
                   setUpdateAvailable(false);
                 }}
                 className="px-5 min-h-[48px] bg-[#1d202a] hover:bg-[#272b38] border border-white/10 text-neutral-300 font-bold text-xs rounded-2xl transition cursor-pointer"
@@ -410,7 +440,7 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
           ) : (
             <div className="w-full text-center py-2 text-xs text-neutral-400 font-medium">
               {useOtaMode
-                ? 'سيتم تحديث التطبيق تلقائياً خلال ثوانٍ مع الحفاظ على مشاريعك ومكتبة الصوت...'
+                ? 'سيتم تحديث الواجهة تلقائياً خلال ثوانٍ مع الحفاظ على مشاريعك ومكتبة الصوت...'
                 : 'سيتم فتح نافذة تثبيت أندرويد تلقائياً فور اكتمال التحميل...'}
             </div>
           )}

@@ -1,4 +1,4 @@
-name: Build Signed FoxCut Android APK (RED FOX)
+name: Build FoxCut Hybrid OTA & Signed Android APK
 
 on:
   push:
@@ -14,48 +14,98 @@ permissions:
   contents: write
 
 jobs:
-  build-android-apk:
-    name: Build FoxCut Signed APK & Lightweight OTA Bundle
+  hybrid-update:
+    name: Auto-Detect & Publish FoxCut Update (OTA or Full APK)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
+
+      - name: Detect UPDATE_TYPE (ota vs apk) and compute versions
+        id: meta
+        run: |
+          # Determine UPDATE_TYPE via git diff HEAD~1 HEAD
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            UPDATE_TYPE="apk"
+            REASON="manual workflow_dispatch"
+          elif ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            UPDATE_TYPE="apk"
+            REASON="first commit / no parent commit"
+          else
+            CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD | grep -vE '^(public/)?version\.json$' || true)
+            echo "Changed files since HEAD~1:"
+            echo "${CHANGED_FILES:-<none>}"
+            if [ -z "$CHANGED_FILES" ]; then
+              UPDATE_TYPE="apk"
+              REASON="no diff detected (fallback to apk)"
+            elif echo "$CHANGED_FILES" | grep -qE '^(android/|capacitor\.config\.|package\.json$|scripts/configure-android\.mjs$)'; then
+              UPDATE_TYPE="apk"
+              REASON="native/config/dependency file changed"
+            else
+              UPDATE_TYPE="ota"
+              REASON="web-only files changed"
+            fi
+          fi
+
+          # Read existing version.json and compute next version fields automatically
+          node -e '
+            const fs = require("fs");
+            const updateType = process.env.UPDATE_TYPE;
+            let current = {
+              latest_version_code: 29,
+              latest_version_name: "v2.6.19",
+              web_version: 0,
+              web_bundle_url: "",
+              web_bundle_size: 0,
+              changelog: "",
+              download_url: ""
+            };
+            if (fs.existsSync("version.json")) {
+              try {
+                current = { ...current, ...JSON.parse(fs.readFileSync("version.json", "utf8")) };
+              } catch {}
+            }
+
+            let nextCode = Number(current.latest_version_code || 1);
+            let nextName = String(current.latest_version_name || "v2.6.19");
+            let nextWeb = Number(current.web_version || 0);
+            let releaseTag = "";
+
+            if (updateType === "apk") {
+              nextCode = nextCode + 1;
+              nextWeb = 0;
+              const verMatch = nextName.match(/^v?(\d+)\.(\d+)\.(\d+)$/);
+              if (verMatch) {
+                nextName = `v${verMatch[1]}.${verMatch[2]}.${Number(verMatch[3]) + 1}`;
+              } else {
+                nextName = `v2.6.${process.env.GITHUB_RUN_NUMBER || nextCode}`;
+              }
+              releaseTag = nextName;
+            } else {
+              nextWeb = nextWeb + 1;
+              releaseTag = `${nextName}-web.${nextWeb}`;
+            }
+
+            const out = [
+              `UPDATE_TYPE=${updateType}`,
+              `APP_VERSION_CODE=${nextCode}`,
+              `APP_VERSION_NAME=${nextName.replace(/^v/, "")}`,
+              `LATEST_VERSION_NAME=${nextName}`,
+              `WEB_VERSION=${nextWeb}`,
+              `RELEASE_TAG=${releaseTag}`,
+              `PREV_DOWNLOAD_URL=${current.download_url || ""}`
+            ].join("\n") + "\n";
+            fs.appendFileSync(process.env.GITHUB_ENV, out);
+          '
+          echo "Selected UPDATE_TYPE=${UPDATE_TYPE} (${REASON})"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Set up Java 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: Compute dynamic app version & native shell ID
-        run: |
-          APP_VERSION_CODE=$((GITHUB_RUN_NUMBER + 10))
-          APP_VERSION_NAME="2.6.${GITHUB_RUN_NUMBER}"
-          RELEASE_TAG="v${APP_VERSION_NAME}"
-          NATIVE_SHELL_ID=$(node -e 'const s = require("fs").readFileSync("scripts/configure-android.mjs","utf8"); const m = s.match(/NATIVE_SHELL_ID\s*=\s*(\d+)/); console.log(m ? m[1] : 1);')
-          echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
-          echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
-          echo "RELEASE_TAG=${RELEASE_TAG}" >> "$GITHUB_ENV"
-          echo "NATIVE_SHELL_ID=${NATIVE_SHELL_ID}" >> "$GITHUB_ENV"
-          echo "Building FoxCut versionCode=${APP_VERSION_CODE} versionName=${APP_VERSION_NAME} nativeShell=${NATIVE_SHELL_ID}"
-
-      - name: Accept Android SDK licenses
-        run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
-          fi
 
       - name: Install web dependencies
         run: npm install --legacy-peer-deps
@@ -68,18 +118,38 @@ jobs:
           npm run build
           rm -rf dist/assets/aistudio
 
-      - name: Package lightweight OTA delta bundle (code diff only, < 1 MB)
+      - name: Package lightweight OTA bundle (dist-web.zip)
         run: |
           mkdir -p release-apk
-          (cd dist && zip -rq ../release-apk/foxcut-update-bundle.zip . -x "assets/*.wasm" "assets/aistudio/*" "src/assets/images/*")
-          OTA_SIZE=$(stat -c%s release-apk/foxcut-update-bundle.zip)
-          echo "OTA_BUNDLE_SIZE=${OTA_SIZE}" >> "$GITHUB_ENV"
-          ls -lh release-apk/foxcut-update-bundle.zip
+          (cd dist && zip -rq ../release-apk/dist-web.zip . -x "assets/*.wasm" "assets/aistudio/*" "src/assets/images/*")
+          WEB_BUNDLE_SIZE=$(stat -c%s release-apk/dist-web.zip)
+          echo "WEB_BUNDLE_SIZE=${WEB_BUNDLE_SIZE}" >> "$GITHUB_ENV"
+          ls -lh release-apk/dist-web.zip
 
-      - name: Install Capacitor Android and native plugins
+      - name: Set up Java 21 (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install Capacitor Android and native plugins (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
         run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
 
-      - name: Initialize Android project and sync assets
+      - name: Initialize Android project and sync assets (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
         run: |
           if [ ! -f "android/gradlew" ]; then
             rm -rf android
@@ -87,7 +157,8 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Decode Release Keystore from GitHub Secrets
+      - name: Decode Release Keystore from GitHub Secrets (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -103,7 +174,8 @@ jobs:
             echo "Signing secrets missing; falling back to debug APK."
           fi
 
-      - name: Configure Android permissions, Back button, MediaMuxer, OTA Updater, and Signing
+      - name: Configure Android permissions, Back button, MediaMuxer, ModelStore, Hybrid Updater, and Signing (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
         env:
           APP_VERSION_CODE: ${{ env.APP_VERSION_CODE }}
           APP_VERSION_NAME: ${{ env.APP_VERSION_NAME }}
@@ -111,7 +183,8 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
         run: node scripts/configure-android.mjs
 
-      - name: Generate custom RED FOX Android launcher icons
+      - name: Generate custom RED FOX Android launcher icons (APK build only)
+        if: env.UPDATE_TYPE == 'apk'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
           LOGO="public/foxcut-logo.png"
@@ -133,6 +206,7 @@ jobs:
           fi
 
       - name: Build Android APK (Signed Release or Debug Fallback)
+        if: env.UPDATE_TYPE == 'apk'
         working-directory: android
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -147,6 +221,7 @@ jobs:
           fi
 
       - name: Package final FoxCut APK
+        if: env.UPDATE_TYPE == 'apk'
         run: |
           mkdir -p release-apk
           if [ "$HAS_SIGNING" = "true" ] && [ -f "android/app/build/outputs/apk/release/app-release.apk" ]; then
@@ -160,40 +235,62 @@ jobs:
           ls -lh release-apk/
 
       - name: Upload FoxCut Signed Android APK Artifact
+        if: env.UPDATE_TYPE == 'apk'
         uses: actions/upload-artifact@v4
         with:
           name: FoxCut-RED-FOX-APK
           path: release-apk/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release with APK and lightweight OTA bundle
+      - name: Publish GitHub Release (OTA dist-web.zip only, or APK + dist-web.zip)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
           gh release delete "${RELEASE_TAG}" --yes 2>/dev/null || true
-          gh release create "${RELEASE_TAG}" \
-            "release-apk/${APK_NAME}" \
-            "release-apk/foxcut-update-bundle.zip" \
-            --title "FoxCut ${RELEASE_TAG}" \
-            --notes "إصدار جديد من تطبيق FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
+          if [ "$UPDATE_TYPE" = "apk" ]; then
+            gh release create "${RELEASE_TAG}" \
+              "release-apk/${APK_NAME}" \
+              "release-apk/dist-web.zip" \
+              --title "FoxCut ${RELEASE_TAG} (Full APK)" \
+              --notes "إصدار APK كامل من FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
+          else
+            gh release create "${RELEASE_TAG}" \
+              "release-apk/dist-web.zip" \
+              --title "FoxCut ${RELEASE_TAG} (OTA Web Update)" \
+              --notes "تحديث واجهة خفيف FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
+          fi
 
-      - name: Auto-update version.json and push to branch
+      - name: Auto-update version.json and push with [skip ci]
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          export DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_NAME}"
-          export OTA_BUNDLE_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/foxcut-update-bundle.zip"
+          export COMMIT_MSG="$(git log -1 --pretty=%s)"
+          export WEB_BUNDLE_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/dist-web.zip"
+          if [ "$UPDATE_TYPE" = "apk" ]; then
+            export FINAL_DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${RELEASE_TAG}/${APK_NAME}"
+          else
+            export FINAL_DOWNLOAD_URL="${PREV_DOWNLOAD_URL}"
+          fi
           node -e '
             const fs = require("fs");
+            const updateType = process.env.UPDATE_TYPE;
+            const code = Number(process.env.APP_VERSION_CODE);
+            const name = process.env.LATEST_VERSION_NAME;
+            const webVer = Number(process.env.WEB_VERSION || 0);
+            const webSize = Number(process.env.WEB_BUNDLE_SIZE || 0);
+            const commitMsg = (process.env.COMMIT_MSG || "").replace(/\s+/g, " ").trim();
+            const changelog = updateType === "apk"
+              ? `تحديث كامل لـ FoxCut (${name}): ${commitMsg || "تحسينات في الأداء ومزايا جديدة داخل التطبيق."}`
+              : `تحديث واجهة خفيف لـ FoxCut (${name} • #${webVer}): ${commitMsg || "تحسينات وإصلاحات سريعة دون إعادة تثبيت التطبيق."}`;
             const payload = {
-              latest_version_code: Number(process.env.APP_VERSION_CODE),
-              latest_version_name: process.env.RELEASE_TAG,
-              required_native_shell: Number(process.env.NATIVE_SHELL_ID || 1),
-              ota_bundle_url: process.env.OTA_BUNDLE_URL,
-              ota_bundle_size: Number(process.env.OTA_BUNDLE_SIZE || 0),
-              changelog: "تحديث جديد لـ FoxCut (" + process.env.RELEASE_TAG + "): تحسينات في المونتاج والتصدير، خصوصية المعرض، أزرار الرجوع والخروج، وتحديث خفيف وسريع.",
-              download_url: process.env.DOWNLOAD_URL
+              latest_version_code: code,
+              latest_version_name: name,
+              web_version: webVer,
+              web_bundle_url: process.env.WEB_BUNDLE_URL,
+              web_bundle_size: webSize,
+              changelog,
+              download_url: process.env.FINAL_DOWNLOAD_URL
             };
             const json = JSON.stringify(payload, null, 2) + "\n";
             fs.writeFileSync("version.json", json);
@@ -203,6 +300,6 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add version.json public/version.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update version.json to ${RELEASE_TAG} [skip ci]"
+            git commit -m "chore: update version.json (${RELEASE_TAG}) [skip ci]"
             git push origin "HEAD:${{ github.ref_name }}"
           fi
