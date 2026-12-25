@@ -61,7 +61,6 @@ export function ExportModal({
       }
       audioEngine.stopTimelineAudio();
       audioEngine.resetVideoAudioRoutes();
-      void setScreenKeepAwake(false);
     };
   }, [open, project.name, project.fps]);
 
@@ -232,7 +231,6 @@ export function ExportModal({
 
       if (cancelledRef.current) {
         setStatus('idle');
-        await setScreenKeepAwake(false);
         return;
       }
 
@@ -242,11 +240,9 @@ export function ExportModal({
       setDownloadUrl(url);
       setProgress(100);
       setStatus('done');
-      await setScreenKeepAwake(false);
       await handleSaveExportedBlob(blob, ext);
     } catch (err) {
       audioEngine.stopTimelineAudio();
-      await setScreenKeepAwake(false);
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Export failed');
     } finally {
@@ -269,7 +265,6 @@ export function ExportModal({
     }
     audioEngine.stopTimelineAudio();
     audioEngine.resetVideoAudioRoutes();
-    void setScreenKeepAwake(false);
     onClose();
   };
 

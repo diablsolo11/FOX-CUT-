@@ -85,6 +85,7 @@ let exitingApp = false;
  */
 export function exitNativeApp(): void {
   exitingApp = true;
+  void setScreenKeepAwake(false);
   try {
     const appPlugin = getCapacitor()?.Plugins?.App;
     if (appPlugin?.exitApp) {
@@ -152,10 +153,11 @@ export function registerBackNavigationListener(onBack: () => void): () => void {
   document.addEventListener('backbutton', onCordovaBack, false);
   cleanups.push(() => document.removeEventListener('backbutton', onCordovaBack, false));
 
-  // 3. Browser / Android WebView history popstate guard (keeps a sentinel state on the stack)
+  // 3. Browser / Android WebView history popstate guard (keeps double sentinel states so rapid double-back never exits)
   try {
     if (!window.history.state || !window.history.state.__foxcutGuard) {
-      window.history.pushState({ __foxcutGuard: true }, '');
+      window.history.pushState({ __foxcutGuard: 1 }, '');
+      window.history.pushState({ __foxcutGuard: 2 }, '');
     }
   } catch {
     // ignore
@@ -163,7 +165,7 @@ export function registerBackNavigationListener(onBack: () => void): () => void {
   const onPopState = () => {
     if (exitingApp) return;
     try {
-      window.history.pushState({ __foxcutGuard: true }, '');
+      window.history.pushState({ __foxcutGuard: 2 }, '');
     } catch {
       // ignore
     }

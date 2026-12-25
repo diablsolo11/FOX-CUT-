@@ -200,6 +200,21 @@ export function MobileTimeline({
     return arr;
   }, [timelineSeconds, tickStep]);
 
+  // Smoothly auto-follow playhead if it moves past visible viewport (paused/scrubbing/dragging stay untouched)
+  useEffect(() => {
+    if (scrubbing || dragInfo || pinchZoomRef.current) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const playheadPx = currentTime * zoom + 40;
+    const viewLeft = el.scrollLeft;
+    const viewRight = viewLeft + el.clientWidth;
+    if (playheadPx > viewRight - 48) {
+      el.scrollLeft = Math.max(0, playheadPx - el.clientWidth * 0.35);
+    } else if (playheadPx < viewLeft + 24 && viewLeft > 0) {
+      el.scrollLeft = Math.max(0, playheadPx - 60);
+    }
+  }, [currentTime, zoom, scrubbing, dragInfo]);
+
   // Compute dynamic unlimited lane counts: start clean with ONLY V1 (pip=0) & A1 (audio=1)
   const pipLaneCount = useMemo(() => {
     const maxUsed = project.clips
@@ -656,16 +671,23 @@ export function MobileTimeline({
             className="sticky top-0 z-30 h-5.5 shrink-0 bg-[#100e13]/95 backdrop-blur-sm border-b border-white/[0.08] relative cursor-ew-resize"
           >
             {ticks.map((sec) => (
-              <div
-                key={sec}
-                style={{ left: `${sec * zoom}px` }}
-                className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
-              >
-                <span className="text-[9px] font-mono-tabular text-neutral-500 pl-1 leading-none mb-0.5">
-                  {formatShortTime(sec)}
-                </span>
-                <div className="w-px h-1.5 bg-neutral-600" />
-              </div>
+              <React.Fragment key={sec}>
+                <div
+                  style={{ left: `${sec * zoom}px` }}
+                  className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
+                >
+                  <span className="text-[9px] font-mono-tabular text-neutral-400 pl-1 leading-none mb-0.5">
+                    {formatShortTime(sec)}
+                  </span>
+                  <div className="w-px h-2 bg-neutral-500" />
+                </div>
+                {sec + tickStep / 2 <= timelineSeconds && (
+                  <div
+                    style={{ left: `${(sec + tickStep / 2) * zoom}px` }}
+                    className="absolute bottom-0 w-px h-1 bg-neutral-700/80 pointer-events-none"
+                  />
+                )}
+              </React.Fragment>
             ))}
           </div>
 
@@ -757,14 +779,17 @@ export function MobileTimeline({
                       const widthPx = Math.max(36, clip.duration * zoom);
                       const isSelected = clip.id === selectedClipId;
 
+                      const isCaption = clip.id.startsWith('cap-');
                       const tone =
                         clip.track === 'video'
-                          ? 'bg-[#2c171b] border-[#52272f]'
+                          ? 'bg-[#2c171b] border-[#5f2b35]'
                           : clip.track === 'pip'
-                          ? 'bg-[#15243b] border-[#2d538a]'
+                          ? 'bg-[#15243b] border-[#315b96]'
                           : clip.track === 'overlay'
-                          ? 'bg-[#352514] border-[#5f4020]'
-                          : 'bg-[#2a1920] border-orange-400/40';
+                          ? isCaption
+                            ? 'bg-[#3c2a10] border-amber-400/55'
+                            : 'bg-[#352514] border-[#6b4823]'
+                          : 'bg-[#2a1920] border-orange-400/45';
 
                       return (
                         <div
@@ -962,9 +987,15 @@ export function MobileTimeline({
                 }`}
               />
             </div>
-            {scrubbing && activeSnapSec !== null && (
-              <div className="absolute top-0.5 left-3 px-1.5 py-0.5 rounded bg-amber-400 text-[#0b0a0d] text-[9px] font-mono-tabular font-bold shadow whitespace-nowrap">
-                {formatShortTime(activeSnapSec)}
+            {scrubbing && (
+              <div
+                className={`absolute top-0.5 left-3 px-1.5 py-0.5 rounded text-[9px] font-mono-tabular font-bold shadow whitespace-nowrap ${
+                  activeSnapSec !== null
+                    ? 'bg-amber-400 text-[#0b0a0d]'
+                    : 'bg-[#f24957] text-white'
+                }`}
+              >
+                {formatShortTime(activeSnapSec ?? currentTime)}
               </div>
             )}
             <div

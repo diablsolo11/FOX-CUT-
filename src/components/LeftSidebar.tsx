@@ -4,6 +4,7 @@ import {
   Captions,
   Film,
   FolderOpen,
+  Image as ImageIcon,
   Layers,
   Mic,
   Music,
@@ -77,7 +78,8 @@ export function LeftSidebar({
   onApplyTransition,
   onChangeTransitionDuration,
 }: LeftSidebarProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const pipFileInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
@@ -184,10 +186,21 @@ export function LeftSidebar({
         {activeTab === 'media' && (
           <>
             <input
-              ref={fileInputRef}
+              ref={videoInputRef}
               type="file"
               multiple
-              accept="video/*,image/*"
+              accept="video/*"
+              className="hidden"
+              onChange={(e) => {
+                onImportFiles(e.target.files, false);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={photoInputRef}
+              type="file"
+              multiple
+              accept="image/*"
               className="hidden"
               onChange={(e) => {
                 onImportFiles(e.target.files, false);
@@ -202,28 +215,37 @@ export function LeftSidebar({
               }}
               onDragLeave={() => setIsDraggingFiles(false)}
               onDrop={handleDrop}
-              onClick={async () => {
-                await requestPhoneMediaPermissions();
-                fileInputRef.current?.click();
-              }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
-              }}
-              className={`rounded-lg border border-dashed p-4 text-center cursor-pointer transition-colors ${
+              className={`rounded-xl border border-dashed p-3 space-y-2.5 transition-colors ${
                 isDraggingFiles
                   ? 'border-[#f24957] bg-[#f24957]/10'
-                  : 'border-white/15 bg-[#181b23] hover:border-[#f24957]/60 hover:bg-[#1c202a]'
+                  : 'border-white/15 bg-[#181b23]'
               }`}
             >
-              <div className="w-8 h-8 rounded-full bg-[#f24957]/15 text-[#f24957] flex items-center justify-center mx-auto mb-2">
-                <Upload className="w-4 h-4" />
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await requestPhoneMediaPermissions();
+                    videoInputRef.current?.click();
+                  }}
+                  className="py-2.5 px-2 rounded-lg bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>{t(lang, 'galleryVideosOnly')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await requestPhoneMediaPermissions();
+                    photoInputRef.current?.click();
+                  }}
+                  className="py-2.5 px-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <ImageIcon className="w-4 h-4 text-[#f24957]" />
+                  <span>{t(lang, 'galleryPhotosOnly')}</span>
+                </button>
               </div>
-              <div className="text-xs font-semibold text-neutral-100">
-                {t(lang, 'importMedia')}
-              </div>
-              <p className="text-[11px] text-neutral-400 mt-1 leading-relaxed">
+              <p className="text-[10px] text-neutral-400 text-center leading-relaxed">
                 {t(lang, 'importHint')}
               </p>
             </div>

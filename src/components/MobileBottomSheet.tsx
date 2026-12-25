@@ -8,6 +8,7 @@ import {
   Film,
   FlipHorizontal,
   FlipVertical,
+  Image as ImageIcon,
   Layers,
   Mic,
   Play,
@@ -158,7 +159,8 @@ export function MobileBottomSheet({
   onChangeFps,
   onUpdateClip,
 }: MobileBottomSheetProps) {
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'basic' | 'color' | 'motion'>('basic');
@@ -448,10 +450,10 @@ export function MobileBottomSheet({
               </div>
 
               <input
-                ref={fileInputRef}
+                ref={videoInputRef}
                 type="file"
                 multiple
-                accept="video/*,image/*"
+                accept="video/*"
                 className="hidden"
                 onChange={(e) => {
                   onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
@@ -459,21 +461,46 @@ export function MobileBottomSheet({
                   onClose();
                 }}
               />
-              <button
-                type="button"
-                onClick={async () => {
-                  await requestPhoneMediaPermissions();
-                  fileInputRef.current?.click();
+              <input
+                ref={photoInputRef}
+                type="file"
+                multiple
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  onImportFiles(e.target.files, true, mediaPipMode ? 'pip' : 'video');
+                  e.target.value = '';
+                  onClose();
                 }}
-                className={`w-full min-h-[52px] rounded-2xl text-white text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform ${
-                  mediaPipMode
-                    ? 'bg-gradient-to-r from-[#d92b3a] to-[#ff5263]'
-                    : 'bg-[#d92b3a] hover:bg-[#ec3a49]'
-                }`}
-              >
-                {mediaPipMode ? <Layers className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
-                <span>{mediaPipMode ? t(lang, 'addPipOverlay') : t(lang, 'importMedia')}</span>
-              </button>
+              />
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await requestPhoneMediaPermissions();
+                    videoInputRef.current?.click();
+                  }}
+                  className={`min-h-[54px] px-3 rounded-2xl text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform ${
+                    mediaPipMode
+                      ? 'bg-gradient-to-r from-[#d92b3a] to-[#ff5263]'
+                      : 'bg-[#d92b3a] hover:bg-[#ec3a49]'
+                  }`}
+                >
+                  <Film className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{t(lang, 'homeImportVideos')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await requestPhoneMediaPermissions();
+                    photoInputRef.current?.click();
+                  }}
+                  className="min-h-[54px] px-3 rounded-2xl bg-[#1f2431] hover:bg-[#272d3d] border border-white/15 text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform"
+                >
+                  <ImageIcon className="w-4 h-4 text-[#f24957] shrink-0" />
+                  <span className="truncate">{t(lang, 'homeImportPhotos')}</span>
+                </button>
+              </div>
 
               {uploadedAssets.filter((a) => a.kind !== 'audio').length > 0 && (
                 <div className="space-y-2">

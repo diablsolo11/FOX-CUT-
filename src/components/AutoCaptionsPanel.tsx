@@ -18,11 +18,15 @@ import {
 } from 'lucide-react';
 import { formatShortTime } from '../engine/mediaUtils';
 import {
+  BackgroundDownloadState,
   LocalTranscribeProgress,
   OfflineModelTier,
   enforceNonOverlappingSegments,
+  formatBytesMB,
+  getBackgroundDownloadState,
   isOfflineSpeechModelCached,
   preloadOfflineSpeechModel,
+  subscribeBackgroundDownload,
   transcribeAudioOnDevice,
 } from '../engine/localTranscriber';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
@@ -133,7 +137,12 @@ export function AutoCaptionsPanel({
     pro: false,
     lite: false,
   });
-  const [isPreloadingModel, setIsPreloadingModel] = useState(false);
+  const [isPreloadingModel, setIsPreloadingModel] = useState(
+    () => getBackgroundDownloadState().active && getBackgroundDownloadState().mode === 'preload'
+  );
+  const [bgDownload, setBgDownload] = useState<BackgroundDownloadState>(() =>
+    getBackgroundDownloadState()
+  );
 
   const [captionStyle, setCaptionStyle] = useState<CaptionStyleId>('reels');
   const [autoApply, setAutoApply] = useState<boolean>(true);
@@ -166,17 +175,30 @@ export function AutoCaptionsPanel({
   const recordStartTimeRef = useRef<number>(0);
   const recordTimelineAnchorRef = useRef<number>(0);
 
-  // Check which offline Whisper speech models are already cached on the phone
+  // Check which offline Whisper speech models are already cached on the phone & stay synced with background downloads
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      isOfflineSpeechModelCached('pro'),
-      isOfflineSpeechModelCached('lite'),
-    ]).then(([pro, lite]) => {
-      if (active) setOfflineCached({ pro, lite });
+    const refreshCache = () => {
+      void Promise.all([
+        isOfflineSpeechModelCached('pro'),
+        isOfflineSpeechModelCached('lite'),
+      ]).then(([pro, lite]) => {
+        if (active) setOfflineCached({ pro, lite });
+      });
+    };
+    refreshCache();
+
+    const unsub = subscribeBackgroundDownload((st) => {
+      if (!active) return;
+      setBgDownload(st);
+      setIsPreloadingModel(st.active && st.mode === 'preload');
+      if (st.justCompleted) {
+        refreshCache();
+      }
     });
     return () => {
       active = false;
+      unsub();
     };
   }, []);
 
@@ -270,7 +292,7 @@ export function AutoCaptionsPanel({
 
     let finalSegments: CaptionSegment[] = [];
     if (localRes.segments.length > 0) {
-      finalSegments = enforceNonOverlappingSegments(localRes.segments, 0.55, 0.06);
+      finalSegments = enforceNonOverlappingSegments(localRes.segments, 0.18, 0.02);
     } else if (localRes.transcript && localRes.transcript.trim()) {
       finalSegments = enforceNonOverlappingSegments(
         alignTranscriptToSpeechRegions(
@@ -278,10 +300,10 @@ export function AutoCaptionsPanel({
           extracted.speechRegions,
           extracted.durationSec,
           timelineOffsetStart,
-          4
+          3
         ),
-        0.55,
-        0.06
+        0.18,
+        0.02
       );
     }
 
@@ -559,8 +581,8 @@ export function AutoCaptionsPanel({
               start: s.start ?? currentTime,
               duration: s.duration,
             })),
-            0.55,
-            0.06
+            0.18,
+            0.02
           )
         : splitTranscriptIntoCaptions(manualText, Number(currentTime.toFixed(2)));
     if (finalSegments.length === 0) return;
@@ -950,33 +972,63 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Offline Download / Processing Progress Bar */}
-      {isBusy && localProgress && (
-        <div className="rounded-xl bg-[#151821] border border-[#f24957]/30 px-3 py-2.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-neutral-200 font-medium truncate">
-              {localProgress.stage === 'transcribing'
-                ? t(lang, 'captionsLocalTranscribing')
-                : t(lang, 'captionsDownloadingEngine')}
-            </span>
-            <span dir="ltr" className="font-mono-tabular text-[#f24957] font-bold shrink-0">
-              {localProgress.stage === 'transcribing' ? '...' : `${localProgress.progress}%`}
-            </span>
+      {/* Offline Download / Processing Progress Bar with Real MB Size & Background Persistence */}
+      {((isBusy && localProgress) || bgDownload.active) && (() => {
+        const activeStage = bgDownload.active ? bgDownload.stage : localProgress?.stage || 'downloading';
+        const pct = bgDownload.active ? bgDownload.progress : localProgress?.progress || 0;
+        const loadedBytes = bgDownload.active ? bgDownload.loadedBytes : localProgress?.loadedBytes || 0;
+        const totalBytes = bgDownload.active ? bgDownload.totalBytes : localProgress?.totalBytes || 0;
+        const remainingBytes = bgDownload.active
+          ? bgDownload.remainingBytes
+          : localProgress?.remainingBytes ?? Math.max(0, totalBytes - loadedBytes);
+        const isTranscribing = activeStage === 'transcribing';
+
+        return (
+          <div className="rounded-xl bg-[#151821] border border-[#f24957]/35 px-3 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-neutral-100 font-semibold truncate">
+                {isTranscribing
+                  ? t(lang, 'captionsLocalTranscribing')
+                  : t(lang, 'captionsDownloadingEngine')}
+              </span>
+              <span dir="ltr" className="font-mono-tabular text-[#f24957] font-extrabold shrink-0">
+                {isTranscribing ? '...' : `${pct}%`}
+              </span>
+            </div>
+
+            <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] via-[#f24957] to-[#ff7b86] transition-all duration-200 ${
+                  isTranscribing ? 'animate-pulse w-full' : ''
+                }`}
+                style={
+                  isTranscribing
+                    ? undefined
+                    : { width: `${Math.max(4, pct)}%` }
+                }
+              />
+            </div>
+
+            {!isTranscribing && totalBytes > 0 && (
+              <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-300">
+                <span dir="ltr" className="font-mono-tabular font-semibold text-white">
+                  {formatBytesMB(loadedBytes)} / {formatBytesMB(totalBytes)}
+                </span>
+                <span className="font-mono-tabular text-amber-300 font-semibold">
+                  {t(lang, 'downloadRemaining')}: <span dir="ltr">{formatBytesMB(remainingBytes)}</span>
+                </span>
+              </div>
+            )}
+
+            {!isTranscribing && (
+              <div className="text-[10px] text-neutral-400 leading-snug flex items-center gap-1.5">
+                <HardDrive className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>{t(lang, 'downloadBackgroundNote')}</span>
+              </div>
+            )}
           </div>
-          <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-            <div
-              className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] to-[#ff6b78] transition-all duration-200 ${
-                localProgress.stage === 'transcribing' ? 'animate-pulse w-full' : ''
-              }`}
-              style={
-                localProgress.stage === 'transcribing'
-                  ? undefined
-                  : { width: `${Math.max(8, localProgress.progress)}%` }
-              }
-            />
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {errorMsg && (
         <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3 py-2">

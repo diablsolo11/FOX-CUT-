@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2, Download, Film, HardDrive, ShieldAlert, Sparkles, Sun, Type } from 'lucide-react';
 import { ExportModal } from './components/ExportModal';
 import { HomeScreen } from './components/HomeScreen';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -19,7 +20,13 @@ import {
 import { CaptionSegment, CaptionStyleId } from './components/AutoCaptionsPanel';
 import { audioEngine } from './engine/audioSynth';
 import { MediaCache } from './engine/canvasRenderer';
-import { enforceNonOverlappingSegments } from './engine/localTranscriber';
+import {
+  BackgroundDownloadState,
+  enforceNonOverlappingSegments,
+  formatBytesMB,
+  getBackgroundDownloadState,
+  subscribeBackgroundDownload,
+} from './engine/localTranscriber';
 import {
   hydrateProjectMedia,
   loadVaultMediaAssets,
@@ -30,6 +37,7 @@ import {
   exitNativeApp,
   registerBackNavigationListener,
   requestPhoneMediaPermissions,
+  setScreenKeepAwake,
 } from './engine/nativeBridge';
 import { t } from './i18n/translations';
 import {
@@ -117,6 +125,16 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [showWhatsNew, setShowWhatsNew] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('foxcut_seen_whats_new_v2_6') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [bgDownload, setBgDownload] = useState<BackgroundDownloadState>(() =>
+    getBackgroundDownloadState()
+  );
   const mobileCloseSheetRef = useRef<(() => boolean) | null>(null);
 
   const [isSmallViewport, setIsSmallViewport] = useState(() =>
@@ -150,6 +168,21 @@ export default function App() {
     document.documentElement.lang = lang;
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
   }, [lang]);
+
+  // Keep phone screen awake continuously while using/editing in FoxCut until user explicitly exits!
+  useEffect(() => {
+    void setScreenKeepAwake(true);
+    const reacquireOnGesture = () => {
+      void setScreenKeepAwake(true);
+    };
+    window.addEventListener('pointerdown', reacquireOnGesture, { once: true });
+    const unsubDownload = subscribeBackgroundDownload((st) => setBgDownload(st));
+
+    return () => {
+      window.removeEventListener('pointerdown', reacquireOnGesture);
+      unsubDownload();
+    };
+  }, []);
 
   // On app launch: pre-request Android gallery/media permission cleanly and restore all persisted offline media blobs from IndexedDB
   useEffect(() => {
@@ -805,11 +838,11 @@ export default function App() {
       let cursor = Number(currentTime.toFixed(2));
       const timedRaw = segments.map((seg) => {
         const start = seg.start !== undefined ? Number(Math.max(0, seg.start).toFixed(2)) : cursor;
-        const duration = Number(Math.max(0.55, seg.duration).toFixed(2));
-        cursor = Number((start + duration + 0.08).toFixed(2));
+        const duration = Number(Math.max(0.18, seg.duration).toFixed(2));
+        cursor = Number((start + duration + 0.02).toFixed(2));
         return { text: seg.text, start, duration };
       });
-      const cleanSegments = enforceNonOverlappingSegments(timedRaw, 0.55, 0.06);
+      const cleanSegments = enforceNonOverlappingSegments(timedRaw, 0.18, 0.02);
       if (cleanSegments.length === 0) return;
 
       const textStyle =
@@ -899,7 +932,7 @@ export default function App() {
       if (newClips[0]) {
         setSelectedClipId(newClips[0].id);
         const visibleTime = Number(
-          (newClips[0].start + Math.min(0.35, newClips[0].duration * 0.4)).toFixed(2)
+          (newClips[0].start + Math.min(0.08, newClips[0].duration * 0.25)).toFixed(2)
         );
         currentTimeRef.current = visibleTime;
         setCurrentTime(visibleTime);
@@ -1307,11 +1340,20 @@ export default function App() {
   );
 
   // Hierarchical Android hardware back button & browser back handler:
-  // Closes dialogs -> closes bottom sheets -> exits Editor back to Home -> asks Exit confirmation on Home!
+  // Strictly locks Exit confirmation until user taps Yes/No!
   useEffect(() => {
     return registerBackNavigationListener(() => {
       if (showExitConfirm) {
-        setShowExitConfirm(false);
+        // Strictly block exiting via Back button while exit warning is displayed; user must choose Yes or No!
+        return;
+      }
+      if (showWhatsNew && !showSplash) {
+        try {
+          localStorage.setItem('foxcut_seen_whats_new_v2_6', '1');
+        } catch {
+          // ignore
+        }
+        setShowWhatsNew(false);
         return;
       }
       if (showExport) {
@@ -1334,15 +1376,82 @@ export default function App() {
         setAppView('home');
         return;
       }
-      // On Home Screen: show exit confirmation dialog instead of quitting immediately
+      // On Home Screen: show strict Exit Confirmation dialog (blocks exit until explicit Yes/No!)
       setShowExitConfirm(true);
     });
-  }, [showExitConfirm, showExport, showProjects, showShortcuts, appView, stopPlayback]);
+  }, [showExitConfirm, showWhatsNew, showSplash, showExport, showProjects, showShortcuts, appView, stopPlayback]);
+
+  const dismissWhatsNew = () => {
+    try {
+      localStorage.setItem('foxcut_seen_whats_new_v2_6', '1');
+    } catch {
+      // ignore
+    }
+    setShowWhatsNew(false);
+  };
 
   return (
     <>
       {showSplash && (
         <SplashScreen lang={lang} onFinish={() => setShowSplash(false)} />
+      )}
+
+      {/* Floating Global Background Download Indicator (stays visible across all screens/sheets) */}
+      {!showSplash && (bgDownload.active || bgDownload.justCompleted) && (
+        <div
+          className="fixed top-2 inset-x-0 z-[75] flex justify-center px-3 pointer-events-none"
+          style={{ paddingTop: 'env(safe-area-inset-top, 0px)' }}
+        >
+          <div className="pointer-events-auto w-full max-w-sm rounded-2xl bg-[#141722]/95 backdrop-blur-xl border border-[#f24957]/40 shadow-2xl px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold text-white flex items-center gap-1.5 truncate">
+                {bgDownload.justCompleted ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-[#f24957] animate-bounce shrink-0" />
+                )}
+                <span className="truncate">
+                  {bgDownload.justCompleted
+                    ? t(lang, 'bgDownloadComplete')
+                    : bgDownload.stage === 'transcribing'
+                    ? t(lang, 'captionsLocalTranscribing')
+                    : t(lang, 'bgDownloadRunning')}
+                </span>
+              </span>
+              {!bgDownload.justCompleted && (
+                <span dir="ltr" className="font-mono-tabular text-[#f24957] font-extrabold shrink-0">
+                  {bgDownload.stage === 'transcribing' ? '...' : `${bgDownload.progress}%`}
+                </span>
+              )}
+            </div>
+            {!bgDownload.justCompleted && (
+              <>
+                <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] to-[#ff7b86] transition-all duration-200 ${
+                      bgDownload.stage === 'transcribing' ? 'animate-pulse w-full' : ''
+                    }`}
+                    style={
+                      bgDownload.stage === 'transcribing'
+                        ? undefined
+                        : { width: `${Math.max(4, bgDownload.progress)}%` }
+                    }
+                  />
+                </div>
+                {bgDownload.stage !== 'transcribing' && bgDownload.totalBytes > 0 && (
+                  <div className="flex items-center justify-between text-[10px] text-neutral-300">
+                    <span dir="ltr" className="font-mono-tabular">
+                      {formatBytesMB(bgDownload.loadedBytes)} / {formatBytesMB(bgDownload.totalBytes)}
+                    </span>
+                    <span className="font-mono-tabular text-amber-300">
+                      {t(lang, 'downloadRemaining')}: <span dir="ltr">{formatBytesMB(bgDownload.remainingBytes)}</span>
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {appView === 'home' ? (
@@ -1360,6 +1469,7 @@ export default function App() {
           onOpenProject={(p) => void handleOpenSavedProject(p)}
           onDeleteProject={handleDeleteSavedProject}
           onRequestStoragePermission={requestPhoneMediaPermissions}
+          onOpenWhatsNew={() => setShowWhatsNew(true)}
         />
       ) : useMobileUI ? (
         <MobileStudio
@@ -1560,17 +1670,100 @@ export default function App() {
         onClose={() => setShowShortcuts(false)}
       />
 
-      {/* Home Exit Confirmation Warning Dialog (Yes / No) */}
-      {showExitConfirm && (
+      {/* What's New in This Update Modal (Shown on app startup for new updates & accessible from Home) */}
+      {!showSplash && showWhatsNew && (
         <div
-          className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowExitConfirm(false)}
+          className="fixed inset-0 z-[85] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={dismissWhatsNew}
         >
           <div
-            className="w-full max-w-sm rounded-3xl bg-[#141319] border border-white/12 shadow-2xl p-6 space-y-5 text-center"
+            className="w-full max-w-md max-h-[86dvh] rounded-3xl bg-[#131218] border border-white/12 shadow-2xl overflow-hidden flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#d92b3a]/15 border border-[#f24957]/30 flex items-center justify-center">
+            <div className="bg-gradient-to-br from-[#d92b3a] via-[#a71c29] to-[#240b10] px-5 py-5 text-start relative">
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/30 border border-white/20 text-[10px] font-bold text-white/95 mb-2.5">
+                <Sparkles className="w-3 h-3 text-amber-300" />
+                <span>{t(lang, 'whatsNewBadge')}</span>
+              </div>
+              <h2 className="font-display text-xl font-extrabold text-white leading-tight">
+                {t(lang, 'whatsNewTitle')}
+              </h2>
+              <p className="text-xs text-white/85 mt-1 leading-relaxed">
+                {t(lang, 'whatsNewSubtitle')}
+              </p>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {(
+                [
+                  {
+                    icon: <Type className="w-4 h-4 text-[#f24957]" />,
+                    title: t(lang, 'whatsNewItem1Title'),
+                    desc: t(lang, 'whatsNewItem1Desc'),
+                  },
+                  {
+                    icon: <Film className="w-4 h-4 text-sky-400" />,
+                    title: t(lang, 'whatsNewItem2Title'),
+                    desc: t(lang, 'whatsNewItem2Desc'),
+                  },
+                  {
+                    icon: <HardDrive className="w-4 h-4 text-emerald-400" />,
+                    title: t(lang, 'whatsNewItem3Title'),
+                    desc: t(lang, 'whatsNewItem3Desc'),
+                  },
+                  {
+                    icon: <Sun className="w-4 h-4 text-amber-400" />,
+                    title: t(lang, 'whatsNewItem4Title'),
+                    desc: t(lang, 'whatsNewItem4Desc'),
+                  },
+                  {
+                    icon: <ShieldAlert className="w-4 h-4 text-rose-400" />,
+                    title: t(lang, 'whatsNewItem5Title'),
+                    desc: t(lang, 'whatsNewItem5Desc'),
+                  },
+                ] as const
+              ).map((item, idx) => (
+                <div
+                  key={idx}
+                  className="p-3 rounded-2xl bg-[#1a1c24] border border-white/[0.07] flex items-start gap-3"
+                >
+                  <div className="w-9 h-9 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0 mt-0.5">
+                    {item.icon}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-extrabold text-white leading-snug">
+                      {item.title}
+                    </h3>
+                    <p className="text-[11px] text-neutral-400 mt-0.5 leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="p-4 border-t border-white/[0.08] bg-[#100f14]">
+              <button
+                type="button"
+                onClick={dismissWhatsNew}
+                className="w-full min-h-[48px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white font-extrabold text-xs cursor-pointer transition-colors shadow-lg shadow-[#d92b3a]/30"
+              >
+                {t(lang, 'whatsNewGotIt')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Strict Home Exit Confirmation Warning Dialog — Blocks Exit Until User Explicitly Chooses Yes or No */}
+      {showExitConfirm && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[95] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#141319] border border-[#f24957]/40 shadow-2xl p-6 space-y-5 text-center">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#d92b3a]/15 border border-[#f24957]/35 flex items-center justify-center">
               <img
                 src="/foxcut-logo.png"
                 alt="RED FOX"
@@ -1581,7 +1774,7 @@ export default function App() {
               <h3 className="text-base font-extrabold text-white">
                 {t(lang, 'exitConfirmTitle')}
               </h3>
-              <p className="text-xs text-neutral-400 leading-relaxed">
+              <p className="text-xs text-neutral-300 leading-relaxed">
                 {t(lang, 'exitConfirmDesc')}
               </p>
             </div>
@@ -1589,7 +1782,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowExitConfirm(false)}
-                className="min-h-[46px] rounded-2xl bg-[#1d202a] hover:bg-[#262a37] border border-white/12 text-white font-bold text-xs cursor-pointer transition-colors"
+                className="min-h-[48px] rounded-2xl bg-[#1d202a] hover:bg-[#262a37] border border-white/15 text-white font-bold text-xs cursor-pointer transition-colors"
               >
                 {t(lang, 'exitNo')}
               </button>
@@ -1599,7 +1792,7 @@ export default function App() {
                   setShowExitConfirm(false);
                   exitNativeApp();
                 }}
-                className="min-h-[46px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white font-bold text-xs cursor-pointer transition-colors shadow-lg shadow-[#d92b3a]/25"
+                className="min-h-[48px] rounded-2xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white font-extrabold text-xs cursor-pointer transition-colors shadow-lg shadow-[#d92b3a]/30"
               >
                 {t(lang, 'exitYes')}
               </button>

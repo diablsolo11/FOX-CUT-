@@ -3,11 +3,12 @@ import {
   Clock,
   Film,
   FolderPlus,
+  Image as ImageIcon,
   Monitor,
   Play,
   Plus,
+  Sparkles,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { ASPECT_RATIO_OPTIONS } from '../data/presets';
 import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
@@ -26,6 +27,7 @@ interface HomeScreenProps {
   onOpenProject: (project: EditorProject) => void;
   onDeleteProject: (id: string) => void;
   onRequestStoragePermission: () => Promise<boolean>;
+  onOpenWhatsNew: () => void;
 }
 
 export function HomeScreen({
@@ -39,22 +41,43 @@ export function HomeScreen({
   onOpenProject,
   onDeleteProject,
   onRequestStoragePermission,
+  onOpenWhatsNew,
 }: HomeScreenProps) {
   const [selectedRatio, setSelectedRatio] = useState<AspectRatio>('9:16');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const handleImportFromPhoneClick = async () => {
+  const handlePickVideos = async () => {
     await onRequestStoragePermission();
-    fileInputRef.current?.click();
+    videoInputRef.current?.click();
+  };
+
+  const handlePickPhotos = async () => {
+    await onRequestStoragePermission();
+    photoInputRef.current?.click();
   };
 
   return (
     <div className="h-[100dvh] w-full bg-[#0b0a0d] text-white flex flex-col overflow-hidden select-none">
+      {/* Separate Gallery Pickers: Videos only vs Photos only */}
       <input
-        ref={fileInputRef}
+        ref={videoInputRef}
         type="file"
         multiple
-        accept="video/*,image/*"
+        accept="video/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onCreateProjectWithFiles(e.target.files, selectedRatio);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={photoInputRef}
+        type="file"
+        multiple
+        accept="image/*"
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
@@ -66,7 +89,7 @@ export function HomeScreen({
 
       {/* Top App Bar (compact, safe-area aware) */}
       <header className="shrink-0 pt-safe bg-[#121015]/95 backdrop-blur-md border-b border-white/[0.08]">
-        <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-4">
+        <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-3">
           <div className="inline-flex items-center gap-2.5 shrink-0">
             <RedFoxLogo className="w-8 h-8 rounded-full" />
             <span className="font-display text-xl font-extrabold tracking-tight text-white">
@@ -74,12 +97,20 @@ export function HomeScreen({
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenWhatsNew}
+              className="min-h-[38px] px-2.5 rounded-xl bg-[#d92b3a]/15 hover:bg-[#d92b3a]/25 border border-[#f24957]/35 text-[11px] font-bold text-[#ff8a94] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#f24957]" />
+              <span>{t(lang, 'whatsNewBtn')}</span>
+            </button>
             {showDesktopSwitch && (
               <button
                 type="button"
                 onClick={onSwitchToDesktop}
-                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="min-h-[38px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Monitor className="w-3.5 h-3.5 text-[#f24957]" />
                 <span>{t(lang, 'modeDesktop')}</span>
@@ -88,7 +119,7 @@ export function HomeScreen({
             <button
               type="button"
               onClick={onToggleLang}
-              className="min-h-[40px] min-w-[44px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
+              className="min-h-[38px] min-w-[42px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
             >
               {lang === 'ar' ? 'EN' : 'عربي'}
             </button>
@@ -137,20 +168,30 @@ export function HomeScreen({
                 ))}
               </div>
 
-              {/* Primary CTA buttons */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => void handleImportFromPhoneClick()}
-                  className="min-h-[50px] px-4 rounded-2xl bg-white text-[#121015] hover:bg-neutral-100 active:scale-[0.98] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
-                >
-                  <Upload className="w-4 h-4 text-[#d92b3a]" />
-                  <span>{t(lang, 'homeImportFromPhone')}</span>
-                </button>
+              {/* Primary CTA buttons: Dedicated Videos vs Photos Gallery + Blank Project */}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handlePickVideos()}
+                    className="min-h-[52px] px-3 rounded-2xl bg-white text-[#121015] hover:bg-neutral-100 active:scale-[0.98] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
+                  >
+                    <Film className="w-4 h-4 text-[#d92b3a] shrink-0" />
+                    <span className="truncate">{t(lang, 'homeImportVideos')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handlePickPhotos()}
+                    className="min-h-[52px] px-3 rounded-2xl bg-white/95 text-[#121015] hover:bg-white active:scale-[0.98] text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
+                  >
+                    <ImageIcon className="w-4 h-4 text-[#d92b3a] shrink-0" />
+                    <span className="truncate">{t(lang, 'homeImportPhotos')}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => onCreateNewProject(selectedRatio)}
-                  className="min-h-[50px] px-4 rounded-2xl bg-black/30 hover:bg-black/40 border border-white/25 active:scale-[0.98] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer"
+                  className="w-full min-h-[46px] px-4 rounded-2xl bg-black/30 hover:bg-black/40 border border-white/25 active:scale-[0.98] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer"
                 >
                   <FolderPlus className="w-4 h-4" />
                   <span>{t(lang, 'homeBlankProject')}</span>

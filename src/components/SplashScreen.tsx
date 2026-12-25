@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { Volume2 } from 'lucide-react';
 import { audioEngine } from '../engine/audioSynth';
 import { t } from '../i18n/translations';
 import { Language } from '../types/editor';
@@ -12,7 +11,6 @@ interface SplashScreenProps {
 
 export function SplashScreen({ lang, onFinish }: SplashScreenProps) {
   const [exiting, setExiting] = useState(false);
-  const [soundPlayed, setSoundPlayed] = useState(false);
   const soundPlayedRef = useRef(false);
 
   const triggerIntroSound = () => {
@@ -20,12 +18,11 @@ export function SplashScreen({ lang, onFinish }: SplashScreenProps) {
     const ok = audioEngine.playSplashIntroSound();
     if (ok) {
       soundPlayedRef.current = true;
-      setSoundPlayed(true);
     }
   };
 
   useEffect(() => {
-    // Try playing cinematic RED FOX intro audio immediately (works natively inside Android WebView)
+    // Play cinematic RED FOX intro audio automatically on startup
     triggerIntroSound();
 
     // If browser blocked autoplay until first user gesture, unlock cleanly on first pointerdown
@@ -63,21 +60,8 @@ export function SplashScreen({ lang, onFinish }: SplashScreenProps) {
         }}
       />
 
-      {/* Top Sound Indicator Button */}
-      <div className="relative z-10 w-full flex items-center justify-end pt-3">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            soundPlayedRef.current = false;
-            triggerIntroSound();
-          }}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] text-neutral-300 hover:text-white cursor-pointer"
-        >
-          <Volume2 className={`w-3.5 h-3.5 ${soundPlayed ? 'text-[#f24957]' : 'text-neutral-400'}`} />
-          <span>{t(lang, 'splashSoundOn')}</span>
-        </button>
-      </div>
+      {/* Top spacer to keep logo dead-centered */}
+      <div className="relative z-10 h-6" />
 
       {/* Center Epic Animated RED FOX Logo Emblem */}
       <div className="relative z-10 flex flex-col items-center justify-center">

@@ -480,8 +480,11 @@ function drawTextOverlay(
   const tp = clip.text;
   if (!tp || !tp.content.trim()) return;
 
+  const isAutoCaption = clip.id.startsWith('cap-');
   const localTime = Math.max(0, time - clip.start);
-  const animDur = Math.min(0.45, clip.duration * 0.35);
+  const animDur = isAutoCaption
+    ? Math.min(0.08, clip.duration * 0.2)
+    : Math.min(0.45, clip.duration * 0.35);
   const animP = animDur > 0 ? Math.min(1, localTime / animDur) : 1;
 
   let alpha = clip.opacity;
@@ -490,7 +493,16 @@ function drawTextOverlay(
   let animOffsetX = 0;
   let visibleText = tp.content;
 
-  if (tp.animation === 'fade') {
+  if (isAutoCaption) {
+    // Instant crisp appearance on exact spoken millisecond (zero lag behind speech!)
+    const p = easeOutCubic(animP);
+    alpha *= 0.72 + 0.28 * p;
+    if (tp.animation === 'pop') {
+      animScale = 0.92 + 0.08 * p;
+    } else if (tp.animation === 'slide-up') {
+      animOffsetY = (1 - p) * (height * 0.015);
+    }
+  } else if (tp.animation === 'fade') {
     alpha *= easeOutCubic(animP);
   } else if (tp.animation === 'pop') {
     const p = easeOutCubic(animP);
@@ -523,10 +535,11 @@ function drawTextOverlay(
     visibleText = tp.content.slice(0, charCount);
   }
 
-  // Smooth exit fade in final 0.22s
+  // Smooth exit fade (ultra-short 0.05s for auto-captions so words stay readable until speaker finishes)
   const remaining = clip.start + clip.duration - time;
-  if (remaining < 0.22 && clip.duration > 0.6) {
-    alpha *= Math.max(0, remaining / 0.22);
+  const exitFadeSec = isAutoCaption ? 0.05 : 0.22;
+  if (remaining < exitFadeSec && clip.duration > exitFadeSec * 2.5) {
+    alpha *= Math.max(0, remaining / exitFadeSec);
   }
 
   const fontSizePx = Math.max(16, (tp.fontSize / 1080) * height);
