@@ -6,6 +6,11 @@ interface CapacitorFilesystemPlugin {
     directory: string;
     recursive?: boolean;
   }) => Promise<{ uri: string }>;
+  appendFile?: (options: {
+    path: string;
+    data: string;
+    directory: string;
+  }) => Promise<void>;
 }
 
 interface CapacitorSharePlugin {
@@ -38,6 +43,13 @@ interface AndroidKeepAwakeBridge {
   setKeepScreenOn?: (keepOn: boolean) => void;
 }
 
+interface AndroidMediaSaverBridge {
+  beginSave?: (fileName: string, mimeType: string) => string;
+  writeChunk?: (sessionId: string, base64Chunk: string) => boolean;
+  finishSave?: (sessionId: string) => string;
+  abortSave?: (sessionId: string) => void;
+}
+
 interface WakeLockSentinelLike {
   released?: boolean;
   release: () => Promise<void>;
@@ -53,6 +65,10 @@ function getCapacitor(): CapacitorGlobal | undefined {
 
 function getAndroidKeepAwake(): AndroidKeepAwakeBridge | undefined {
   return (window as unknown as { AndroidKeepAwake?: AndroidKeepAwakeBridge }).AndroidKeepAwake;
+}
+
+function getAndroidMediaSaver(): AndroidMediaSaverBridge | undefined {
+  return (window as unknown as { AndroidMediaSaver?: AndroidMediaSaverBridge }).AndroidMediaSaver;
 }
 
 export function isNativeAndroidApp(): boolean {
@@ -270,21 +286,73 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
 export interface SaveVideoResult {
-  method: 'native-android' | 'web-share' | 'browser-download';
+  method: 'android-gallery' | 'native-android' | 'web-share' | 'browser-download';
   savedPath?: string;
 }
 
+/**
+ * Streams an exported video Blob directly to the phone Gallery (Movies/FoxCut) in 768 KB chunks
+ * so Android WebView NEVER freezes or runs out of memory even on large HD videos!
+ */
 export async function saveVideoToPhone(
   blob: Blob,
   fileName: string,
-  ext: 'webm' | 'mp4'
+  ext: 'webm' | 'mp4',
+  onSaveProgress?: (pct: number) => void
 ): Promise<SaveVideoResult> {
   const cleanName = (fileName.trim() || 'redfox-video').replace(/[<>:"/\\|?*]+/g, '_');
   const fullFileName = `${cleanName}.${ext}`;
   const mimeType = ext === 'mp4' ? 'video/mp4' : 'video/webm';
+  const CHUNK_SIZE = 768 * 1024; // 768 KB chunks (divisible by 3 for clean Base64)
 
-  // 1. Native Android Capacitor APK: write to Documents/FoxCut + trigger native Android Share/Save
+  // 1. Native Android MediaStore Gallery Saver (saves straight to Gallery -> Movies/FoxCut with zero lag!)
+  const mediaSaver = getAndroidMediaSaver();
+  if (mediaSaver?.beginSave && mediaSaver?.writeChunk && mediaSaver?.finishSave) {
+    let sessionId = '';
+    try {
+      await requestPhoneMediaPermissions();
+      sessionId = mediaSaver.beginSave(fullFileName, mimeType);
+      if (sessionId) {
+        const total = Math.max(1, blob.size);
+        let offset = 0;
+        while (offset < blob.size) {
+          const slice = blob.slice(offset, Math.min(blob.size, offset + CHUNK_SIZE));
+          const b64 = await blobToBase64(slice);
+          const ok = mediaSaver.writeChunk(sessionId, b64);
+          if (!ok) {
+            throw new Error('ANDROID_CHUNK_WRITE_FAILED');
+          }
+          offset += slice.size;
+          onSaveProgress?.(Math.min(99, Math.round((offset / total) * 100)));
+          await yieldToMainThread();
+        }
+        const savedPath = mediaSaver.finishSave(sessionId);
+        onSaveProgress?.(100);
+        if (savedPath) {
+          return {
+            method: 'android-gallery',
+            savedPath,
+          };
+        }
+      }
+    } catch {
+      if (sessionId) {
+        try {
+          mediaSaver.abortSave?.(sessionId);
+        } catch {
+          // ignore
+        }
+      }
+      // Fall through cleanly to Capacitor Filesystem
+    }
+  }
+
+  // 2. Capacitor Filesystem chunked fallback (Documents/FoxCut) — streams chunks instead of one giant string!
   const cap = getCapacitor();
   const fsPlugin = cap?.Plugins?.Filesystem;
   const sharePlugin = cap?.Plugins?.Share;
@@ -292,25 +360,58 @@ export async function saveVideoToPhone(
   if (cap?.isNativePlatform?.() && fsPlugin?.writeFile) {
     try {
       await requestPhoneMediaPermissions();
-      const base64Data = await blobToBase64(blob);
       const relativePath = `FoxCut/${fullFileName}`;
-      const written = await fsPlugin.writeFile({
-        path: relativePath,
-        data: base64Data,
-        directory: 'DOCUMENTS',
-        recursive: true,
-      });
+      const total = Math.max(1, blob.size);
+      let writtenUri = '';
 
-      if (sharePlugin?.share && written?.uri) {
+      if (fsPlugin.appendFile && blob.size > CHUNK_SIZE) {
+        let offset = 0;
+        let chunkIdx = 0;
+        while (offset < blob.size) {
+          const slice = blob.slice(offset, Math.min(blob.size, offset + CHUNK_SIZE));
+          const b64 = await blobToBase64(slice);
+          if (chunkIdx === 0) {
+            const first = await fsPlugin.writeFile({
+              path: relativePath,
+              data: b64,
+              directory: 'DOCUMENTS',
+              recursive: true,
+            });
+            writtenUri = first?.uri || '';
+          } else {
+            await fsPlugin.appendFile({
+              path: relativePath,
+              data: b64,
+              directory: 'DOCUMENTS',
+            });
+          }
+          offset += slice.size;
+          chunkIdx += 1;
+          onSaveProgress?.(Math.min(99, Math.round((offset / total) * 100)));
+          await yieldToMainThread();
+        }
+      } else {
+        const base64Data = await blobToBase64(blob);
+        const written = await fsPlugin.writeFile({
+          path: relativePath,
+          data: base64Data,
+          directory: 'DOCUMENTS',
+          recursive: true,
+        });
+        writtenUri = written?.uri || '';
+      }
+
+      onSaveProgress?.(100);
+      if (sharePlugin?.share && writtenUri) {
         try {
           await sharePlugin.share({
             title: cleanName,
             text: 'FoxCut · RED FOX',
-            url: written.uri,
+            url: writtenUri,
             dialogTitle: fullFileName,
           });
         } catch {
-          // User dismissed share sheet; file is already saved in Documents/FoxCut
+          // User dismissed share sheet; file is already saved
         }
       }
 
@@ -323,7 +424,7 @@ export async function saveVideoToPhone(
     }
   }
 
-  // 2. Mobile Browser Web Share API (allows saving directly to Gallery/Files/Apps)
+  // 3. Mobile Browser Web Share API (allows saving directly to Gallery/Files/Apps)
   try {
     const file = new File([blob], fullFileName, { type: mimeType });
     if (
@@ -336,15 +437,17 @@ export async function saveVideoToPhone(
         title: cleanName,
         files: [file],
       });
+      onSaveProgress?.(100);
       return { method: 'web-share' };
     }
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
+      onSaveProgress?.(100);
       return { method: 'web-share' };
     }
   }
 
-  // 3. Standard direct download fallback
+  // 4. Standard direct download fallback
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -353,6 +456,7 @@ export async function saveVideoToPhone(
   a.click();
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  onSaveProgress?.(100);
 
   return { method: 'browser-download' };
 }
