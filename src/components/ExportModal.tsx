@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, Loader2, X } from 'lucide-react';
+import { CheckCircle2, Download, Loader2, Share2, X } from 'lucide-react';
 import { audioEngine } from '../engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
+import { saveVideoToPhone } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
 
@@ -29,7 +30,9 @@ export function ExportModal({
   const [status, setStatus] = useState<'idle' | 'rendering' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
   const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
+  const [exportedBlob, setExportedBlob] = useState<Blob | null>(null);
   const [downloadExt, setDownloadExt] = useState<'webm' | 'mp4'>('webm');
+  const [savedNotice, setSavedNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   const cancelledRef = useRef(false);
@@ -43,6 +46,8 @@ export function ExportModal({
       setStatus('idle');
       setProgress(0);
       setErrorMsg('');
+      setSavedNotice('');
+      setExportedBlob(null);
       setDownloadUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
         return null;
@@ -62,14 +67,11 @@ export function ExportModal({
 
   const dims = getCanvasDimensions(project.aspectRatio, resolution);
 
-  const triggerDownload = (url: string, ext: string) => {
-    const cleanName = (fileName.trim() || 'redfox-video').replace(/[<>:"/\\|?*]+/g, '_');
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${cleanName}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const handleSaveExportedBlob = async (blob: Blob, ext: 'webm' | 'mp4') => {
+    const res = await saveVideoToPhone(blob, fileName, ext);
+    if (res.savedPath) {
+      setSavedNotice(res.savedPath);
+    }
   };
 
   const handleStartExport = async () => {
@@ -202,10 +204,11 @@ export function ExportModal({
 
       const blob = await recordingComplete;
       const url = URL.createObjectURL(blob);
+      setExportedBlob(blob);
       setDownloadUrl(url);
       setProgress(100);
       setStatus('done');
-      triggerDownload(url, ext);
+      await handleSaveExportedBlob(blob, ext);
     } catch (err) {
       audioEngine.stopTimelineAudio();
       setStatus('error');
@@ -335,21 +338,27 @@ export function ExportModal({
               <div className="text-sm font-semibold text-white">
                 {t(lang, 'exportDone')}
               </div>
+              {savedNotice && (
+                <div className="text-[11px] font-mono-tabular text-neutral-300 bg-white/[0.05] rounded-lg px-3 py-1.5 inline-block" dir="ltr">
+                  {savedNotice}
+                </div>
+              )}
               {downloadUrl && (
                 <video
                   src={downloadUrl}
                   controls
+                  playsInline
                   className="w-full max-h-48 rounded-lg bg-black border border-white/10 mx-auto"
                 />
               )}
-              {downloadUrl && (
+              {exportedBlob && (
                 <button
                   type="button"
-                  onClick={() => triggerDownload(downloadUrl, downloadExt)}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold cursor-pointer"
+                  onClick={() => void handleSaveExportedBlob(exportedBlob, downloadExt)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{t(lang, 'downloadAgain')}</span>
+                  <Share2 className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'saveToPhone')}</span>
                 </button>
               )}
             </div>

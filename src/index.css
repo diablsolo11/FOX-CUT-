@@ -84,8 +84,18 @@ input[type='range'].studio-slider::-moz-range-thumb {
   border: 2px solid #e63946;
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
 .pb-safe {
   padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+}
+
+html,
+body {
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .no-scrollbar::-webkit-scrollbar {
@@ -96,4 +106,88 @@ input[type='range'].studio-slider::-moz-range-thumb {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+@keyframes splashIconIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.72) translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes splashFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes splashBarFill {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
+
+@keyframes splashGlowPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.95);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.08);
+  }
+}
+
+.splash-icon {
+  animation: splashIconIn 620ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.splash-title {
+  opacity: 0;
+  animation: splashFadeUp 560ms cubic-bezier(0.16, 1, 0.3, 1) 180ms forwards;
+}
+
+.splash-subtitle {
+  opacity: 0;
+  animation: splashFadeUp 520ms cubic-bezier(0.16, 1, 0.3, 1) 300ms forwards;
+}
+
+.splash-footer {
+  opacity: 0;
+  animation: splashFadeUp 520ms cubic-bezier(0.16, 1, 0.3, 1) 420ms forwards;
+}
+
+.splash-bar {
+  animation: splashBarFill 1750ms cubic-bezier(0.22, 1, 0.36, 1) 100ms forwards;
+}
+
+.splash-glow {
+  animation: splashGlowPulse 1800ms ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-icon,
+  .splash-title,
+  .splash-subtitle,
+  .splash-footer,
+  .splash-bar,
+  .splash-glow {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}
+
 

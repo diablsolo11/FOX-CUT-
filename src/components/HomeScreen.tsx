@@ -1,0 +1,288 @@
+import React, { useRef, useState } from 'react';
+import {
+  Clock,
+  Film,
+  FolderPlus,
+  Monitor,
+  Play,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { formatShortTime, getProjectDuration } from '../engine/mediaUtils';
+import { t } from '../i18n/translations';
+import { AspectRatio, EditorProject, Language } from '../types/editor';
+import { RedFoxLogo } from './RedFoxLogo';
+
+interface HomeScreenProps {
+  lang: Language;
+  projects: EditorProject[];
+  showDesktopSwitch: boolean;
+  onToggleLang: () => void;
+  onSwitchToDesktop: () => void;
+  onCreateNewProject: (aspectRatio: AspectRatio) => void;
+  onCreateProjectWithFiles: (files: FileList | null, aspectRatio: AspectRatio) => void;
+  onOpenProject: (project: EditorProject) => void;
+  onOpenStarterProject: () => void;
+  onDeleteProject: (id: string) => void;
+  onRequestStoragePermission: () => Promise<boolean>;
+}
+
+const RATIOS: { id: AspectRatio; labelAr: string; labelEn: string }[] = [
+  { id: '9:16', labelAr: 'ريلز / تيك توك', labelEn: 'Reels / TikTok' },
+  { id: '16:9', labelAr: 'يوتيوب عريض', labelEn: 'YouTube Wide' },
+  { id: '1:1', labelAr: 'مربع', labelEn: 'Square' },
+  { id: '4:5', labelAr: 'إنستغرام', labelEn: 'Portrait' },
+];
+
+export function HomeScreen({
+  lang,
+  projects,
+  showDesktopSwitch,
+  onToggleLang,
+  onSwitchToDesktop,
+  onCreateNewProject,
+  onCreateProjectWithFiles,
+  onOpenProject,
+  onOpenStarterProject,
+  onDeleteProject,
+  onRequestStoragePermission,
+}: HomeScreenProps) {
+  const [selectedRatio, setSelectedRatio] = useState<AspectRatio>('9:16');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleImportFromPhoneClick = async () => {
+    await onRequestStoragePermission();
+    fileInputRef.current?.click();
+  };
+
+  return (
+    <div className="h-[100dvh] w-full bg-[#0b0a0d] text-white flex flex-col overflow-hidden select-none">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="video/*,image/*,audio/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onCreateProjectWithFiles(e.target.files, selectedRatio);
+          }
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top App Bar (compact, safe-area aware) */}
+      <header className="shrink-0 pt-safe bg-[#121015]/95 backdrop-blur-md border-b border-white/[0.08]">
+        <div className="h-13 max-w-5xl mx-auto px-4 flex items-center justify-between gap-4">
+          <div className="inline-flex items-center gap-2.5 shrink-0">
+            <RedFoxLogo className="w-7 h-7" />
+            <span className="font-display text-xl font-extrabold tracking-tight text-white">
+              Fox<span className="text-[#f24957]">Cut</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {showDesktopSwitch && (
+              <button
+                type="button"
+                onClick={onSwitchToDesktop}
+                className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Monitor className="w-3.5 h-3.5 text-[#f24957]" />
+                <span>{t(lang, 'modeDesktop')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onToggleLang}
+              className="min-h-[40px] min-w-[44px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
+            >
+              {lang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Scrollable Home Content */}
+      <main className="flex-1 overflow-y-auto px-4 py-5 pb-safe">
+        <div className="max-w-5xl mx-auto space-y-6">
+          {/* Primary CapCut-Style "New Project" Hero Card */}
+          <section className="rounded-3xl bg-gradient-to-br from-[#d92b3a] via-[#b8202e] to-[#7f1420] p-5 sm:p-6 shadow-xl relative overflow-hidden">
+            <div className="relative z-10 flex flex-col gap-5">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white leading-tight">
+                    {t(lang, 'homeStartTitle')}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-white/85 mt-1">
+                    {t(lang, 'homeStartDesc')}
+                  </p>
+                </div>
+                <div className="w-12 h-12 rounded-2xl bg-black/25 border border-white/20 flex items-center justify-center shrink-0">
+                  <Plus className="w-7 h-7 text-white stroke-[2.5]" />
+                </div>
+              </div>
+
+              {/* Aspect ratio quick selector */}
+              <div className="grid grid-cols-4 gap-1.5" dir="ltr">
+                {RATIOS.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setSelectedRatio(r.id)}
+                    className={`min-h-[44px] rounded-xl text-xs font-mono-tabular font-bold transition-colors cursor-pointer border ${
+                      selectedRatio === r.id
+                        ? 'bg-white text-[#9b1824] border-white'
+                        : 'bg-black/20 text-white/90 border-white/20 hover:bg-black/30'
+                    }`}
+                  >
+                    {r.id}
+                  </button>
+                ))}
+              </div>
+
+              {/* Primary CTA buttons */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void handleImportFromPhoneClick()}
+                  className="min-h-[50px] px-4 rounded-2xl bg-white text-[#121015] hover:bg-neutral-100 active:scale-[0.98] text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer shadow-md"
+                >
+                  <Upload className="w-4 h-4 text-[#d92b3a]" />
+                  <span>{t(lang, 'homeImportFromPhone')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onCreateNewProject(selectedRatio)}
+                  className="min-h-[50px] px-4 rounded-2xl bg-black/30 hover:bg-black/40 border border-white/25 active:scale-[0.98] text-white text-sm font-bold inline-flex items-center justify-center gap-2 transition-transform cursor-pointer"
+                >
+                  <FolderPlus className="w-4 h-4" />
+                  <span>{t(lang, 'homeBlankProject')}</span>
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Quick Action: Starter Cinematic Demo */}
+          <div className="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#151319] border border-white/[0.08]">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-[#d92b3a]/16 text-[#f24957] flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-white truncate">
+                  {t(lang, 'loadStarterProject')}
+                </div>
+                <div className="text-xs text-neutral-400 truncate">
+                  {t(lang, 'homeDemoHint')}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenStarterProject}
+              className="min-h-[42px] px-4 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-bold shrink-0 cursor-pointer active:scale-95 transition-transform"
+            >
+              {t(lang, 'openProject')}
+            </button>
+          </div>
+
+          {/* Saved Projects List */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-white">
+                {t(lang, 'projectsTitle')}
+              </h2>
+              <span className="text-xs font-mono-tabular text-neutral-400">
+                {projects.length}
+              </span>
+            </div>
+
+            {projects.length === 0 ? (
+              <div className="rounded-2xl bg-[#151319] border border-white/[0.07] p-8 text-center">
+                <p className="text-sm text-neutral-400">{t(lang, 'homeNoProjects')}</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {projects.map((p) => {
+                  const thumbClip = p.clips.find((c) => c.thumbnail);
+                  const dur = getProjectDuration(p.clips);
+                  return (
+                    <div
+                      key={p.id}
+                      onClick={() => onOpenProject(p)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') onOpenProject(p);
+                      }}
+                      className="group rounded-2xl bg-[#151319] border border-white/[0.08] hover:border-[#f24957]/60 overflow-hidden flex items-center gap-3 p-2.5 cursor-pointer transition-colors"
+                    >
+                      <div className="w-20 h-16 rounded-xl bg-[#0c0b0e] overflow-hidden shrink-0 relative flex items-center justify-center border border-white/[0.06]">
+                        {thumbClip?.thumbnail ? (
+                          <img
+                            src={thumbClip.thumbnail}
+                            alt={p.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <Film className="w-5 h-5 text-neutral-600" />
+                        )}
+                        <div className="absolute inset-0 bg-black/25 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Play className="w-4 h-4 text-white fill-current" />
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold text-white truncate">
+                          {p.name}
+                        </div>
+                        <div className="flex items-center gap-2 text-[11px] font-mono-tabular text-neutral-400 mt-1">
+                          <span>{p.aspectRatio}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3 h-3" />
+                            {formatShortTime(dur)}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {p.clips.length} {t(lang, 'clipsLabel')}
+                          </span>
+                        </div>
+                      </div>
+
+                      {projects.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteProject(p.id);
+                          }}
+                          title={t(lang, 'deleteProject')}
+                          className="w-10 h-10 rounded-xl flex items-center justify-center text-neutral-500 hover:text-rose-400 hover:bg-rose-500/15 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Clean Footer Attribution */}
+          <footer className="pt-4 pb-2 text-center">
+            <p className="text-xs text-neutral-500">
+              {t(lang, 'developedByPrefix')}{' '}
+              <span className="font-display font-bold text-[#f24957]">RED FOX</span>
+            </p>
+          </footer>
+        </div>
+      </main>
+    </div>
+  );
+}

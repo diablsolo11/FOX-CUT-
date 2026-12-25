@@ -169,14 +169,14 @@ export function MobileTimeline({
   const videoEnd = videoClips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
 
   const tracks: { id: TrackType; height: string; icon: React.ReactNode }[] = [
-    { id: 'overlay', height: 'h-9', icon: <Type className="w-3 h-3 text-amber-400" /> },
-    { id: 'video', height: 'h-14', icon: <Film className="w-3.5 h-3.5 text-[#f24957]" /> },
-    { id: 'audio', height: 'h-10', icon: <Music className="w-3 h-3 text-orange-400" /> },
+    { id: 'overlay', height: 'h-8 sm:h-9', icon: <Type className="w-3 h-3 text-amber-400" /> },
+    { id: 'video', height: 'h-12 sm:h-14', icon: <Film className="w-3.5 h-3.5 text-[#f24957]" /> },
+    { id: 'audio', height: 'h-9 sm:h-10', icon: <Music className="w-3 h-3 text-orange-400" /> },
   ];
 
   return (
     <div
-      className="h-[196px] shrink-0 bg-[#100e13] border-t border-white/[0.08] flex flex-col select-none relative"
+      className="h-[clamp(154px,24dvh,204px)] shrink-0 bg-[#100e13] border-t border-white/[0.08] flex flex-col select-none relative"
       dir="ltr"
     >
       <div

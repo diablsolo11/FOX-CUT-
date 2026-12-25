@@ -43,8 +43,8 @@ jobs:
       - name: Build web assets
         run: npm run build
 
-      - name: Install Capacitor Android packages
-        run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+      - name: Install Capacitor Android & native file/share plugins
+        run: npm install --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
 
       - name: Initialize Android project and sync assets
         run: |
@@ -53,7 +53,7 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Add Android media permissions
+      - name: Configure Android permissions and edge-to-edge theme
         run: |
           node -e '
             const fs = require("fs");
@@ -64,13 +64,36 @@ jobs:
                 "    <uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\" />",
                 "    <uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
                 "    <uses-permission android:name=\"android.permission.READ_MEDIA_AUDIO\" />",
+                "    <uses-permission android:name=\"android.permission.READ_MEDIA_VISUAL_USER_SELECTED\" />",
                 "    <uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />",
-                "    <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />"
+                "    <uses-permission android:name=\"android.permission.WRITE_EXTERNAL_STORAGE\" android:maxSdkVersion=\"29\" />",
+                "    <uses-permission android:name=\"android.permission.CAMERA\" />",
+                "    <uses-permission android:name=\"android.permission.RECORD_AUDIO\" />"
               ].join("\n");
               xml = xml.replace("<application", perms + "\n    <application");
-              fs.writeFileSync(p, xml);
             }
+            if (!xml.includes("requestLegacyExternalStorage")) {
+              xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\"");
+            }
+            fs.writeFileSync(p, xml);
           '
+
+      - name: Generate FoxCut RED FOX Android launcher icons
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq librsvg2-bin
+          if [ -f "public/foxcut-icon.svg" ]; then
+            RES="android/app/src/main/res"
+            for entry in "mipmap-mdpi:48:108" "mipmap-hdpi:72:162" "mipmap-xhdpi:96:216" "mipmap-xxhdpi:144:324" "mipmap-xxxhdpi:192:432"; do
+              IFS=":" read -r folder size fg <<< "$entry"
+              mkdir -p "$RES/$folder"
+              rsvg-convert -w "$size" -h "$size" public/foxcut-icon.svg -o "$RES/$folder/ic_launcher.png"
+              rsvg-convert -w "$size" -h "$size" public/foxcut-icon.svg -o "$RES/$folder/ic_launcher_round.png"
+              rsvg-convert -w "$fg" -h "$fg" public/foxcut-icon.svg -o "$RES/$folder/ic_launcher_foreground.png"
+            done
+            if [ -f "$RES/values/ic_launcher_background.xml" ]; then
+              sed -i 's/#[0-9A-Fa-f]\{6\}/#0C0B0E/g' "$RES/values/ic_launcher_background.xml"
+            fi
+          fi
 
       - name: Build Android Debug APK
         working-directory: android

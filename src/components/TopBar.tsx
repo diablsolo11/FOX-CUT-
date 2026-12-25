@@ -5,6 +5,7 @@ import { RedFoxLogo } from './RedFoxLogo';
 
 interface TopBarProps {
   lang: Language;
+  onGoHome: () => void;
   onToggleLang: () => void;
   onOpenProjects: () => void;
   onLoadStarter: () => void;
@@ -15,6 +16,7 @@ interface TopBarProps {
 
 export function TopBar({
   lang,
+  onGoHome,
   onToggleLang,
   onOpenProjects,
   onLoadStarter,
@@ -25,12 +27,16 @@ export function TopBar({
   return (
     <header className="h-13 shrink-0 bg-[#121015] border-b border-white/[0.08] px-5 flex items-center justify-between gap-8 select-none">
       {/* Zone 1: Single-element brand wordmark with geometric RED FOX emblem */}
-      <span className="inline-flex items-center gap-2 font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0">
+      <button
+        type="button"
+        onClick={onGoHome}
+        className="inline-flex items-center gap-2 font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+      >
         <RedFoxLogo className="w-6 h-6 shrink-0" />
         <span>
           Fox<span className="text-[#f24957]">Cut</span>
         </span>
-      </span>
+      </button>
 
       {/* Zone 2: Concise single-line text navigation */}
       <nav className="flex items-center gap-6 text-[13px] font-medium text-neutral-400">

@@ -54,6 +54,7 @@ interface MobileStudioProps {
   canRedo: boolean;
   zoom: number;
   showDesktopSwitch: boolean;
+  onGoHome: () => void;
   onSwitchToDesktop: () => void;
   onToggleLang: () => void;
   onOpenProjects: () => void;
@@ -100,6 +101,7 @@ export function MobileStudio({
   canRedo,
   zoom,
   showDesktopSwitch,
+  onGoHome,
   onSwitchToDesktop,
   onToggleLang,
   onOpenProjects,
@@ -127,6 +129,7 @@ export function MobileStudio({
 }: MobileStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 320 });
   const [activeSheet, setActiveSheet] = useState<MobileSheetType>(null);
   const [dragState, setDragState] = useState<{
     clipId: string;
@@ -139,6 +142,31 @@ export function MobileStudio({
   } | null>(null);
 
   const dims = getCanvasDimensions(project.aspectRatio, 'preview');
+
+  // Measure actual stage container so canvas fits ANY phone screen without clipping or overflow
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const update = () => {
+      const pad = 16;
+      setStageSize({
+        w: Math.max(120, el.clientWidth - pad),
+        h: Math.max(120, el.clientHeight - pad),
+      });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const targetRatio = dims.width / dims.height;
+  let fittedW = stageSize.w;
+  let fittedH = fittedW / targetRatio;
+  if (fittedH > stageSize.h) {
+    fittedH = stageSize.h;
+    fittedW = fittedH * targetRatio;
+  }
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -252,72 +280,79 @@ export function MobileStudio({
   ];
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col bg-[#0b0a0d] text-white overflow-hidden select-none">
-      {/* Compact CapCut Mobile Top Bar (48px — stays well inside 15% sticky budget) */}
-      <header className="h-12 shrink-0 px-3 bg-[#131116]/95 backdrop-blur-md border-b border-white/[0.08] flex items-center justify-between gap-2 z-30">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={onOpenProjects}
-            className="min-h-[44px] px-2 rounded-xl text-neutral-200 hover:bg-white/[0.06] inline-flex items-center gap-2 cursor-pointer"
-          >
-            <RedFoxLogo className="w-6 h-6 shrink-0" />
-            <span className="font-display text-base font-extrabold text-white whitespace-nowrap">
-              Fox<span className="text-[#f24957]">Cut</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            onClick={onToggleLang}
-            className="min-h-[44px] min-w-[40px] px-2 rounded-xl text-[11px] font-mono-tabular text-neutral-400 hover:text-white cursor-pointer"
-          >
-            {lang === 'ar' ? 'EN' : 'عربي'}
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {showDesktopSwitch && (
+    <div className="h-[100dvh] w-full max-w-[100vw] flex flex-col bg-[#0b0a0d] text-white overflow-hidden select-none">
+      {/* Compact CapCut Mobile Top Bar (safe-area aware for all Android notches/status bars) */}
+      <header className="shrink-0 pt-safe bg-[#131116]/95 backdrop-blur-md border-b border-white/[0.08] z-30">
+        <div className="h-12 px-2.5 flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-0.5 min-w-0">
             <button
               type="button"
-              onClick={onSwitchToDesktop}
-              title={t(lang, 'modeDesktop')}
-              className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-neutral-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              onClick={onGoHome}
+              title={t(lang, 'homeBack')}
+              className="min-h-[44px] px-2 rounded-xl text-neutral-200 hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer shrink-0"
             >
-              <Monitor className="w-3.5 h-3.5 text-[#f24957]" />
-              <span className="hidden sm:inline">{t(lang, 'modeDesktop')}</span>
+              <RedFoxLogo className="w-6 h-6 shrink-0" />
+              <span className="font-display text-base font-extrabold text-white whitespace-nowrap">
+                Fox<span className="text-[#f24957]">Cut</span>
+              </span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setActiveSheet('format')}
-            className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] text-xs font-mono-tabular text-neutral-200 cursor-pointer"
-          >
-            {project.aspectRatio}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenExport}
-            className="min-h-[38px] px-3.5 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] active:scale-95 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-transform whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>{t(lang, 'exportBtn')}</span>
-          </button>
+            <button
+              type="button"
+              onClick={onOpenProjects}
+              className="min-h-[40px] px-2 rounded-xl text-[11px] font-medium text-neutral-400 hover:text-white cursor-pointer whitespace-nowrap"
+            >
+              {t(lang, 'navProjects')}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleLang}
+              className="min-h-[40px] min-w-[34px] px-1.5 rounded-xl text-[11px] font-mono-tabular text-neutral-400 hover:text-white cursor-pointer"
+            >
+              {lang === 'ar' ? 'EN' : 'عربي'}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {showDesktopSwitch && (
+              <button
+                type="button"
+                onClick={onSwitchToDesktop}
+                title={t(lang, 'modeDesktop')}
+                className="min-h-[38px] px-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-neutral-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Monitor className="w-3.5 h-3.5 text-[#f24957]" />
+                <span className="hidden sm:inline">{t(lang, 'modeDesktop')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setActiveSheet('format')}
+              className="min-h-[38px] px-2 rounded-xl bg-white/[0.06] text-[11px] font-mono-tabular text-neutral-200 cursor-pointer"
+            >
+              {project.aspectRatio}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenExport}
+              className="min-h-[38px] px-3 rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] active:scale-95 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-transform whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t(lang, 'exportBtn')}</span>
+            </button>
+          </div>
         </div>
       </header>
 
-      {/* Main Live Video Preview Viewport (stays visible above half-sheet!) */}
+      {/* Main Live Video Preview Viewport (exact ResizeObserver fit on EVERY phone screen) */}
       <div
         ref={stageRef}
-        className="flex-1 min-h-0 flex items-center justify-center p-3 bg-[#08090c] relative overflow-hidden"
+        className="flex-1 min-h-0 w-full flex items-center justify-center p-2 bg-[#08070a] relative overflow-hidden"
       >
         <div
-          className="relative flex items-center justify-center bg-black shadow-2xl ring-1 ring-white/10 overflow-hidden"
+          className="relative flex items-center justify-center bg-black shadow-2xl ring-1 ring-white/10 overflow-hidden rounded-sm"
           style={{
-            aspectRatio: `${dims.width} / ${dims.height}`,
-            maxWidth: '100%',
-            maxHeight: '100%',
-            height: project.aspectRatio === '16:9' ? 'auto' : '100%',
-            width: project.aspectRatio === '16:9' ? '100%' : 'auto',
+            width: `${Math.round(fittedW)}px`,
+            height: `${Math.round(fittedH)}px`,
           }}
         >
           <canvas

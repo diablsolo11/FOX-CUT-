@@ -24,6 +24,7 @@ import {
   TRANSITION_PRESETS,
 } from '../data/presets';
 import { audioEngine } from '../engine/audioSynth';
+import { requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
@@ -209,7 +210,10 @@ export function MobileBottomSheet({
               />
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={async () => {
+                  await requestPhoneMediaPermissions();
+                  fileInputRef.current?.click();
+                }}
                 className="w-full min-h-[52px] rounded-2xl bg-[#f24957]/14 border border-[#f24957]/50 text-[#f24957] text-sm font-bold flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] transition-transform"
               >
                 <Upload className="w-4 h-4" />
@@ -314,7 +318,10 @@ export function MobileBottomSheet({
               />
               <button
                 type="button"
-                onClick={() => audioInputRef.current?.click()}
+                onClick={async () => {
+                  await requestPhoneMediaPermissions();
+                  audioInputRef.current?.click();
+                }}
                 className="w-full min-h-[48px] rounded-2xl bg-[#1b202b] border border-white/12 text-xs font-semibold text-white flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Upload className="w-4 h-4 text-[#f24957]" />

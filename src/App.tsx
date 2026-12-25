@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExportModal } from './components/ExportModal';
+import { HomeScreen } from './components/HomeScreen';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MobileStudio } from './components/MobileStudio';
 import { PreviewPlayer } from './components/PreviewPlayer';
+import { SplashScreen } from './components/SplashScreen';
 import { ProjectsModal, ShortcutsModal } from './components/StudioModals';
 import { Timeline } from './components/Timeline';
 import { TopBar } from './components/TopBar';
@@ -18,6 +20,7 @@ import {
 import { audioEngine } from './engine/audioSynth';
 import { MediaCache } from './engine/canvasRenderer';
 import { createMediaAssetFromFile, getProjectDuration } from './engine/mediaUtils';
+import { requestPhoneMediaPermissions } from './engine/nativeBridge';
 import {
   AspectRatio,
   EditorProject,
@@ -64,6 +67,9 @@ export default function App() {
   const [isMuted, setIsMuted] = useState(false);
   const [snapEnabled, setSnapEnabled] = useState(true);
   const [zoom, setZoom] = useState(56);
+
+  const [showSplash, setShowSplash] = useState(true);
+  const [appView, setAppView] = useState<'home' | 'editor'>('home');
 
   const [showExport, setShowExport] = useState(false);
   const [showProjects, setShowProjects] = useState(false);
@@ -549,17 +555,80 @@ export default function App() {
     setHistoryFuture([]);
     setCurrentTime(0);
     setSelectedClipId(starter.clips[0]?.id || null);
+    setAppView('editor');
   }, [lang, stopPlayback]);
 
-  const handleCreateBlank = useCallback(() => {
-    stopPlayback();
-    const blank = createBlankProject(lang);
-    setProject(blank);
-    setHistoryPast([]);
-    setHistoryFuture([]);
-    setCurrentTime(0);
-    setSelectedClipId(null);
-  }, [lang, stopPlayback]);
+  const handleCreateBlank = useCallback(
+    (aspectRatio?: AspectRatio) => {
+      stopPlayback();
+      const blank = createBlankProject(lang);
+      if (aspectRatio) blank.aspectRatio = aspectRatio;
+      setProject(blank);
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setCurrentTime(0);
+      setSelectedClipId(null);
+      setAppView('editor');
+    },
+    [lang, stopPlayback]
+  );
+
+  const handleCreateProjectWithFiles = useCallback(
+    async (files: FileList | null, aspectRatio: AspectRatio) => {
+      if (!files || files.length === 0) return;
+      stopPlayback();
+      const createdAssets: MediaAsset[] = [];
+      for (const file of Array.from(files)) {
+        const asset = await createMediaAssetFromFile(file);
+        if (asset) createdAssets.push(asset);
+      }
+      if (createdAssets.length === 0) return;
+
+      setUploadedAssets((prev) => [...createdAssets, ...prev]);
+
+      let videoCursor = 0;
+      let audioCursor = 0;
+      const newClips: TimelineClip[] = createdAssets.map((asset, idx) => {
+        const isAudio = asset.kind === 'audio';
+        const start = isAudio ? audioCursor : videoCursor;
+        const dur = Number(Math.max(0.6, asset.duration).toFixed(2));
+        if (isAudio) audioCursor += dur;
+        else videoCursor += dur;
+
+        return createBaseClip({
+          id: `clip-${Date.now()}-${idx}`,
+          track: isAudio ? 'audio' : 'video',
+          kind: asset.kind,
+          name: asset.name,
+          assetId: asset.id,
+          src: asset.src,
+          thumbnail: asset.thumbnail,
+          waveform: asset.waveform,
+          start: Number(start.toFixed(2)),
+          duration: dur,
+          mediaDuration: asset.kind === 'image' ? 30 : asset.duration,
+          motion: asset.kind === 'image' ? 'zoom-in' : 'none',
+          transitionIn: !isAudio && idx > 0 ? 'crossfade' : 'none',
+        });
+      });
+
+      const newProj: EditorProject = {
+        ...createBlankProject(lang),
+        name: createdAssets[0].name.replace(/\.[^/.]+$/, '').slice(0, 26) || (lang === 'ar' ? 'مشروع جديد' : 'New Edit'),
+        aspectRatio,
+        clips: newClips,
+        updatedAt: Date.now(),
+      };
+
+      setProject(newProj);
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setCurrentTime(0);
+      setSelectedClipId(newClips[0]?.id || null);
+      setAppView('editor');
+    },
+    [lang, stopPlayback]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -619,7 +688,49 @@ export default function App() {
 
   return (
     <>
-      {useMobileUI ? (
+      {showSplash && (
+        <SplashScreen lang={lang} onFinish={() => setShowSplash(false)} />
+      )}
+
+      {appView === 'home' ? (
+        <HomeScreen
+          lang={lang}
+          projects={savedProjects}
+          showDesktopSwitch={!isSmallViewport}
+          onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          onSwitchToDesktop={() => {
+            setLayoutMode('desktop');
+            setAppView('editor');
+          }}
+          onCreateNewProject={(ar) => handleCreateBlank(ar)}
+          onCreateProjectWithFiles={(files, ar) => void handleCreateProjectWithFiles(files, ar)}
+          onOpenProject={(p) => {
+            stopPlayback();
+            setProject(p);
+            setHistoryPast([]);
+            setHistoryFuture([]);
+            setCurrentTime(0);
+            setSelectedClipId(p.clips[0]?.id || null);
+            setAppView('editor');
+          }}
+          onOpenStarterProject={handleLoadStarter}
+          onDeleteProject={(id) => {
+            setSavedProjects((prev) => {
+              const next = prev.filter((p) => p.id !== id);
+              try {
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              if (id === project.id && next[0]) {
+                setProject(next[0]);
+              }
+              return next;
+            });
+          }}
+          onRequestStoragePermission={requestPhoneMediaPermissions}
+        />
+      ) : useMobileUI ? (
         <MobileStudio
           project={project}
           lang={lang}
@@ -636,6 +747,10 @@ export default function App() {
           canRedo={historyFuture.length > 0}
           zoom={zoom}
           showDesktopSwitch={!isSmallViewport}
+          onGoHome={() => {
+            stopPlayback();
+            setAppView('home');
+          }}
           onSwitchToDesktop={() => setLayoutMode('desktop')}
           onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
           onOpenProjects={() => setShowProjects(true)}
@@ -669,9 +784,13 @@ export default function App() {
           }
         />
       ) : (
-        <div className="h-screen w-screen flex flex-col bg-[#0d0e11] text-[#f3f4f6] overflow-hidden">
+        <div className="h-screen w-screen flex flex-col bg-[#0c0b0e] text-[#f3f4f6] overflow-hidden">
           <TopBar
             lang={lang}
+            onGoHome={() => {
+              stopPlayback();
+              setAppView('home');
+            }}
             onToggleLang={() => setLang((l) => (l === 'ar' ? 'en' : 'ar'))}
             onOpenProjects={() => setShowProjects(true)}
             onLoadStarter={handleLoadStarter}

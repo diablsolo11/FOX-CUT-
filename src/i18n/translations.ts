@@ -194,6 +194,20 @@ export const TRANSLATIONS = {
     mobileAddClip: 'إضافة',
     mobileTapHint: 'اضغط على أي مقطع للتعديل أو القص',
     mobileNoClipSelected: 'اختر مقطعاً من الشريط أولاً',
+
+    // Splash & Home Screen
+    splashTagline: 'محرّر الفيديو الاحترافي للهاتف',
+    developedByPrefix: 'من تطوير',
+    homeStartTitle: 'مشروع جديد',
+    homeStartDesc: 'اختر أبعاد الفيديو وجلب مقاطعك مباشرة من الهاتف للبدء',
+    homeImportFromPhone: 'استيراد من معرض الهاتف',
+    homeBlankProject: 'بدء مشروع فارغ',
+    homeDemoHint: 'مشروع جاهز مع فلاتر ونصوص وموسيقى للتجربة',
+    homeNoProjects: 'لا توجد مشاريع محفوظة بعد. ابدأ مشروعك الأول بالأعلى.',
+    homeBack: 'الرئيسية',
+    saveToPhone: 'حفظ ومشاركة على الهاتف',
+    savedToPhoneSuccess: 'تم حفظ الفيديو على هاتفك بنجاح',
+    permissionHint: 'السماح بالوصول إلى ملفات الهاتف (فيديو، صور، صوت)',
   },
   en: {
     brand: 'FoxCut',
@@ -388,6 +402,20 @@ export const TRANSLATIONS = {
     mobileAddClip: 'Add',
     mobileTapHint: 'Tap any clip to edit or split',
     mobileNoClipSelected: 'Select a clip on the timeline first',
+
+    // Splash & Home Screen
+    splashTagline: 'Mobile Pro Video Editor',
+    developedByPrefix: 'Developed by',
+    homeStartTitle: 'New Project',
+    homeStartDesc: 'Pick your aspect ratio and import media straight from your phone',
+    homeImportFromPhone: 'Import from Phone Gallery',
+    homeBlankProject: 'Start Blank Project',
+    homeDemoHint: 'Pre-built cinema edit with filters, titles, and music',
+    homeNoProjects: 'No saved projects yet. Start your first edit above.',
+    homeBack: 'Home',
+    saveToPhone: 'Save / Share to Phone',
+    savedToPhoneSuccess: 'Video saved to your device successfully',
+    permissionHint: 'Grant access to phone videos, photos, and audio',
   },
 } as const;
 
