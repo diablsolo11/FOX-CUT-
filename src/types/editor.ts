@@ -8,7 +8,7 @@ export type CanvasBgMode = 'black' | 'blur' | 'white' | 'redfox' | 'custom';
 
 export type TrackType = 'overlay' | 'pip' | 'video' | 'audio';
 
-export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio' | 'draw';
+export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio' | 'draw' | 'effect';
 
 export type TransitionType =
   | 'none'
@@ -99,7 +99,7 @@ export interface AudioFxSettings {
   voiceEffect: VoiceEffectPreset;
 }
 
-export type StickerCategory = 'social' | 'editing' | 'arrows' | 'reactions' | 'fx';
+export type StickerCategory = 'emojis' | 'social' | 'editing' | 'arrows' | 'reactions' | 'fx';
 
 export type StickerType =
   // Social & Creator CTA
@@ -160,7 +160,17 @@ export type StickerType =
   | 'rocket'
   | 'boom'
   | 'dollar'
-  | 'new-tag';
+  | 'new-tag'
+  // Lightweight Emoji & Custom PNG Stickers
+  | 'emoji-fire'
+  | 'emoji-love'
+  | 'emoji-laugh'
+  | 'emoji-100'
+  | 'emoji-clap'
+  | 'emoji-wow'
+  | 'emoji-crown'
+  | 'emoji-sparkles'
+  | 'custom-png';
 
 export type SynthAudioPresetId =
   | 'maghreb-lofi'
@@ -171,14 +181,18 @@ export type SynthAudioPresetId =
   | 'sfx-pop';
 
 export interface ColorAdjustments {
-  brightness: number; // -100 to 100
-  contrast: number;   // -100 to 100
-  saturation: number; // -100 to 100
-  warmth: number;     // -100 to 100
-  blur: number;       // 0 to 20
-  vignette?: number;  // 0 to 100
-  hue?: number;       // -180 to 180
-  fade?: number;      // 0 to 60
+  brightness: number;  // -100 to 100
+  contrast: number;    // -100 to 100
+  saturation: number;  // -100 to 100
+  exposure?: number;   // -60 to 60 (default 0)
+  highlights?: number; // -60 to 60 (default 0)
+  shadows?: number;    // -60 to 60 (default 0)
+  sharpness?: number;  // 0 to 100 (default 0)
+  warmth: number;      // -100 to 100
+  blur: number;        // 0 to 20
+  vignette?: number;   // 0 to 100
+  hue?: number;        // -180 to 180
+  fade?: number;       // 0 to 60
 }
 
 export interface MediaAsset {
@@ -223,6 +237,9 @@ export interface StickerProperties {
   label: string;
   accentColor: string;
   animation: TextAnimation;
+  emoji?: string;
+  customImageSrc?: string;
+  mediaStorageId?: string;
 }
 
 export type MaskShape =
@@ -375,6 +392,7 @@ export interface FilterPreset {
 
 export interface ExportOverlayAsset {
   clipId: string;
+  kind?: 'text' | 'sticker';
   startTime: number;
   endTime: number;
   x: number; // normalized 0..1 center X
@@ -382,6 +400,22 @@ export interface ExportOverlayAsset {
   width: number; // pixel width of exported canvas
   height: number; // pixel height of exported canvas
   pngDataUrl: string;
+}
+
+export interface ExportTransitionConfig {
+  fromClipId: string;
+  toClipId: string;
+  type: TransitionType;
+  duration: number;
+  cutTime: number;
+}
+
+export interface ExportEffectSpanConfig {
+  clipId: string;
+  effectId: string;
+  intensity: number;
+  startTime: number;
+  endTime: number;
 }
 
 export interface ClipExportConfig {
@@ -396,6 +430,15 @@ export interface ClipExportConfig {
   muted: boolean;
   fadeIn: number; // 0..2s typical
   fadeOut: number; // 0..2s typical
+  filterId?: string;
+  filterCss?: string;
+  tintColor?: string;
+  tintAlpha?: number;
+  adjustments?: ColorAdjustments;
+  effectId?: string;
+  effectIntensity?: number;
+  transitionIn?: TransitionType;
+  transitionDuration?: number;
 }
 
 export interface ProjectExportConfig {
@@ -406,5 +449,8 @@ export interface ProjectExportConfig {
   duration: number;
   clips: ClipExportConfig[];
   textOverlays: ExportOverlayAsset[];
+  stickerOverlays?: ExportOverlayAsset[];
+  transitions?: ExportTransitionConfig[];
+  effects?: ExportEffectSpanConfig[];
 }
 

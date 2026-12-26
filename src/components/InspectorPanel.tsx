@@ -669,6 +669,47 @@ export function InspectorPanel({
                   onCommit={() => patch((c) => c, true)}
                 />
                 <SliderRow
+                  label={t(lang, 'exposure')}
+                  value={selectedClip.adjustments.exposure || 0}
+                  min={-60}
+                  max={60}
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, exposure: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
+                  label={t(lang, 'highlights')}
+                  value={selectedClip.adjustments.highlights || 0}
+                  min={-60}
+                  max={60}
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, highlights: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
+                  label={t(lang, 'shadows')}
+                  value={selectedClip.adjustments.shadows || 0}
+                  min={-60}
+                  max={60}
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, shadows: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
+                  label={t(lang, 'sharpness')}
+                  value={selectedClip.adjustments.sharpness || 0}
+                  min={0}
+                  max={100}
+                  unit="%"
+                  onChange={(v) =>
+                    patch((c) => ({ ...c, adjustments: { ...c.adjustments, sharpness: v } }))
+                  }
+                  onCommit={() => patch((c) => c, true)}
+                />
+                <SliderRow
                   label={t(lang, 'warmth')}
                   value={selectedClip.adjustments.warmth}
                   min={-60}

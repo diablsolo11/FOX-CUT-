@@ -52,6 +52,7 @@ interface LeftSidebarProps {
   onAddTextPreset: (templateId: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
+  onImportCustomSticker?: (file: File) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
   onChangeTransitionDuration: (duration: number) => void;
@@ -72,6 +73,7 @@ export function LeftSidebar({
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
+  onImportCustomSticker,
   onApplyFilter,
   onApplyTransition,
   onChangeTransitionDuration,
@@ -79,6 +81,7 @@ export function LeftSidebar({
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const stickerPngInputRef = useRef<HTMLInputElement | null>(null);
   const [mediaGalleryTab, setMediaGalleryTab] = useState<'video' | 'image'>('video');
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
@@ -635,9 +638,9 @@ export function LeftSidebar({
                 <input
                   type="range"
                   min={0.2}
-                  max={1.8}
+                  max={1.5}
                   step={0.05}
-                  value={selectedVisual.transitionDuration}
+                  value={Math.min(1.5, Math.max(0.2, selectedVisual.transitionDuration))}
                   onChange={(e) => onChangeTransitionDuration(Number(e.target.value))}
                   className="studio-slider w-full"
                 />
@@ -679,10 +682,36 @@ export function LeftSidebar({
                 {filteredStickers.length}
               </span>
             </div>
+            {onImportCustomSticker && (
+              <>
+                <input
+                  ref={stickerPngInputRef}
+                  type="file"
+                  accept="image/png,image/webp,image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      onImportCustomSticker(file);
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => stickerPngInputRef.current?.click()}
+                  className="w-full py-2 px-2.5 rounded-lg bg-[#d92b3a]/15 hover:bg-[#d92b3a]/25 border border-[#f24957]/40 text-[#ff7682] text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'importPngSticker')}</span>
+                </button>
+              </>
+            )}
             <div className="grid grid-cols-3 gap-1">
               {(
                 [
                   ['all', t(lang, 'stickerCatAll')],
+                  ['emojis', t(lang, 'stickerCatEmojis')],
                   ['social', t(lang, 'stickerCatSocial')],
                   ['editing', t(lang, 'stickerCatEditing')],
                   ['arrows', t(lang, 'stickerCatArrows')],

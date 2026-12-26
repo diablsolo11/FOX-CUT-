@@ -202,12 +202,13 @@ export function ExportModal({
         await audioCtx.resume().catch(() => {});
       }
 
-      // Pre-render & cache transparent Arabic/RTL text overlays ONCE before the frame loop
+      // Pre-render & cache transparent text + sticker overlays ONCE before the frame loop
       try {
         overlayBundle = await prepareExportTextOverlays(project, effectiveResolution, effectiveFps, {
           maxCachedOverlays: capabilities.maxOverlayCacheCount,
           widthAlignment: capabilities.widthAlignment,
           heightAlignment: capabilities.heightAlignment,
+          mediaCache,
         });
         saveNativeExportManifest(JSON.stringify(overlayBundle.manifest));
       } catch {
@@ -215,6 +216,7 @@ export function ExportModal({
       }
 
       const cachedTextOverlays = overlayBundle?.bitmapCache;
+      const cachedStickerOverlays = overlayBundle?.stickerBitmapCache;
 
       // Pre-warm unique video elements cleanly before recording begins (prevent duplicate src conflicts!)
       const videoClips = project.clips.filter((c) => c.kind === 'video' && c.src);
@@ -270,6 +272,7 @@ export function ExportModal({
       renderFrameToCanvas(ctx, project, 0, dims.width, dims.height, mediaCache, {
         isExporting: false,
         cachedTextOverlays,
+        cachedStickerOverlays,
       });
 
       // Prefer manual 1:1 requestFrame() pacing to eliminate async captureStream phase judder
@@ -490,6 +493,7 @@ export function ExportModal({
             renderFrameToCanvas(ctx, project, frameTime, dims.width, dims.height, mediaCache, {
               isExporting: false,
               cachedTextOverlays,
+              cachedStickerOverlays,
             });
 
             // Push 1 exact captured frame per rendered slot (native CFR pipeline holds dropped slots at exact PTS)

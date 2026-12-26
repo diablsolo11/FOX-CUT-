@@ -45,6 +45,7 @@ import {
 import { BG_SWATCH_COLORS, DEFAULT_AUDIO_FX } from '../data/presets';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
+import { triggerHaptic } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
@@ -122,6 +123,8 @@ interface MobileStudioProps {
   onAddTextPreset: (templateId: string, customContent?: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
+  onImportCustomSticker?: (file: File) => void;
+  onAddTimelineEffect?: (effectId: string, intensity?: number) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
   onChangeTransitionDuration: (duration: number) => void;
@@ -197,6 +200,8 @@ export function MobileStudio({
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
+  onImportCustomSticker,
+  onAddTimelineEffect,
   onApplyFilter,
   onApplyTransition,
   onChangeTransitionDuration,
@@ -260,9 +265,11 @@ export function MobileStudio({
   const pinchStateRef = useRef<{
     clipId: string;
     startDist: number;
+    startAngle: number;
     startMidX: number;
     startMidY: number;
     origScale: number;
+    origRotation: number;
     origX: number;
     origY: number;
   } | null>(null);
@@ -428,14 +435,17 @@ export function MobileStudio({
         onSelectClip(targetClip.id);
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const angle = (Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180) / Math.PI;
         const midX = (pts[0].x + pts[1].x) / 2;
         const midY = (pts[0].y + pts[1].y) / 2;
         pinchStateRef.current = {
           clipId: targetClip.id,
           startDist: Math.max(20, dist),
+          startAngle: angle,
           startMidX: midX,
           startMidY: midY,
           origScale: targetClip.scale,
+          origRotation: targetClip.rotation || 0,
           origX: targetClip.x,
           origY: targetClip.y,
         };
@@ -552,16 +562,29 @@ export function MobileStudio({
     }
     const rect = canvasRef.current.getBoundingClientRect();
 
-    // Active 2-finger pinch scaling + smooth two-finger pan
+    // Active 2-finger pinch scaling, rotation, and smooth two-finger pan
     if (pinchStateRef.current && activePointersRef.current.size >= 2) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const angle = (Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x) * 180) / Math.PI;
       const midX = (pts[0].x + pts[1].x) / 2;
       const midY = (pts[0].y + pts[1].y) / 2;
       const ratio = dist / pinchStateRef.current.startDist;
       const nextScale = Number(
         Math.max(0.25, Math.min(3.5, pinchStateRef.current.origScale * ratio)).toFixed(2)
       );
+      let deltaAngle = angle - pinchStateRef.current.startAngle;
+      if (deltaAngle > 180) deltaAngle -= 360;
+      if (deltaAngle < -180) deltaAngle += 360;
+      let nextRot = Math.round(pinchStateRef.current.origRotation + deltaAngle);
+      if (snapEnabled) {
+        for (const snapDeg of [-180, -90, 0, 90, 180]) {
+          if (Math.abs(nextRot - snapDeg) <= 4) {
+            nextRot = snapDeg;
+            break;
+          }
+        }
+      }
       let nextX = Math.max(
         0.05,
         Math.min(0.95, pinchStateRef.current.origX + (midX - pinchStateRef.current.startMidX) / rect.width)
@@ -576,7 +599,7 @@ export function MobileStudio({
       }
       onUpdateClip(
         pinchStateRef.current.clipId,
-        (c) => ({ ...c, scale: nextScale, x: nextX, y: nextY }),
+        (c) => ({ ...c, scale: nextScale, rotation: nextRot, x: nextX, y: nextY }),
         false
       );
       return;
@@ -623,7 +646,12 @@ export function MobileStudio({
     if (pinchStateRef.current && activePointersRef.current.size < 2) {
       const clip = project.clips.find((c) => c.id === pinchStateRef.current?.clipId);
       if (clip) {
-        onUpdateClip(clip.id, (c) => ({ ...c, scale: clip.scale, x: clip.x, y: clip.y }), true);
+        onUpdateClip(
+          clip.id,
+          (c) => ({ ...c, scale: clip.scale, rotation: clip.rotation, x: clip.x, y: clip.y }),
+          true
+        );
+        triggerHaptic('light');
       }
       pinchStateRef.current = null;
     }
@@ -1103,6 +1131,11 @@ export function MobileStudio({
           onAlignClips={onAlignClips}
           onSplitAtPlayhead={onSplitAtPlayhead}
           canSplit={canSplit}
+          onOpenTransitionForClip={(clipId) => {
+            onSelectClip(clipId);
+            setRootSubmenu(null);
+            setActiveSheet('transitions');
+          }}
           onUpdateClipTiming={onUpdateClipTiming}
         />
       )}
@@ -1483,6 +1516,28 @@ export function MobileStudio({
               </>
             )}
 
+            {selectedClip.kind === 'effect' && (
+              <>
+                {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
+                  disabled: !canSplit,
+                })}
+                {renderToolBtn('edit-fx', t(lang, 'capEffects'), <Sparkles className="w-5 h-5 text-violet-400" />, () =>
+                  openEffectsCategory('all')
+                )}
+                {renderToolBtn('dup', t(lang, 'capDuplicate'), <Copy className="w-5 h-5" />, onDuplicateSelected)}
+                {renderToolBtn(
+                  'del',
+                  t(lang, 'capDelete'),
+                  <Trash2 className="w-5 h-5" />,
+                  () => {
+                    setActiveSheet(null);
+                    onDeleteSelected();
+                  },
+                  { danger: true }
+                )}
+              </>
+            )}
+
             {(selectedClip.kind === 'sticker' || selectedClip.kind === 'draw') && (
               <>
                 {renderToolBtn('split', t(lang, 'capSplit'), <Scissors className="w-5 h-5 text-[#f24957]" />, onSplitAtPlayhead, {
@@ -1580,6 +1635,11 @@ export function MobileStudio({
         onAddTextPreset={onAddTextPreset}
         onAddCaptions={onAddCaptions}
         onAddSticker={onAddSticker}
+        onImportCustomSticker={onImportCustomSticker}
+        onAddTimelineEffect={(effectId, intensity) => {
+          onAddTimelineEffect?.(effectId, intensity);
+          showToast(t(lang, 'effectSpanAdded'));
+        }}
         onApplyFilter={onApplyFilter}
         onApplyTransition={onApplyTransition}
         onChangeTransitionDuration={onChangeTransitionDuration}

@@ -12,6 +12,7 @@ import {
   Pencil,
   Plus,
   Scissors,
+  Sparkles,
   Type,
   Volume2,
   VolumeX,
@@ -49,6 +50,7 @@ interface MobileTimelineProps {
   onAlignClips: () => void;
   onSplitAtPlayhead?: () => void;
   canSplit?: boolean;
+  onOpenTransitionForClip?: (clipId: string) => void;
   onUpdateClipTiming: (
     clipId: string,
     patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
@@ -98,7 +100,7 @@ interface RenderedLane {
   removable: boolean;
 }
 
-export function MobileTimeline({
+export const MobileTimeline = React.memo(function MobileTimeline({
   project,
   lang,
   currentTime,
@@ -122,6 +124,7 @@ export function MobileTimeline({
   onAlignClips,
   onSplitAtPlayhead,
   canSplit = false,
+  onOpenTransitionForClip,
   onUpdateClipTiming,
 }: MobileTimelineProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1000,129 +1003,174 @@ export function MobileTimeline({
                       </div>
                     )}
 
-                    {clips.map((clip) => {
+                    {clips.map((clip, clipIdx) => {
                       const leftPx = clip.start * zoom;
                       const widthPx = Math.max(36, clip.duration * zoom);
                       const isSelected = clip.id === selectedClipId;
 
                       const isCaption = clip.id.startsWith('cap-');
+                      const isEffect = clip.kind === 'effect';
                       const tone =
                         clip.track === 'video'
                           ? 'bg-[#2c171b] border-[#5f2b35]'
                           : clip.track === 'pip'
                           ? 'bg-[#15243b] border-[#315b96]'
                           : clip.track === 'overlay'
-                          ? isCaption
+                          ? isEffect
+                            ? 'bg-violet-950/90 border-violet-400/65'
+                            : isCaption
                             ? 'bg-[#3c2a10] border-amber-400/55'
                             : 'bg-[#352514] border-[#6b4823]'
                           : 'bg-[#2a1920] border-orange-400/45';
 
+                      const prevClip = clipIdx > 0 ? clips[clipIdx - 1] : null;
+                      const hasAdjacentCut =
+                        lane.track === 'video' &&
+                        Boolean(prevClip) &&
+                        Math.abs(clip.start - (prevClip!.start + prevClip!.duration)) < 0.25;
+                      const hasTransition = clip.transitionIn !== 'none';
+
                       return (
-                        <div
-                          key={clip.id}
-                          style={{
-                            left: `${leftPx}px`,
-                            width: `${widthPx}px`,
-                            touchAction: isSelected ? 'none' : 'pan-x',
-                          }}
-                          onPointerDown={(e) => {
-                            if (isSelected) {
-                              startDrag(e, clip, 'move');
-                            } else {
+                        <React.Fragment key={clip.id}>
+                          <div
+                            style={{
+                              left: `${leftPx}px`,
+                              width: `${widthPx}px`,
+                              touchAction: isSelected ? 'none' : 'pan-x',
+                            }}
+                            onPointerDown={(e) => {
+                              if (isSelected) {
+                                startDrag(e, clip, 'move');
+                              } else {
+                                e.stopPropagation();
+                                onSelectClip(clip.id);
+                              }
+                            }}
+                            onPointerMove={handleDragMove}
+                            onPointerUp={handleDragEnd}
+                            onPointerCancel={handleDragEnd}
+                            onClick={(e) => {
                               e.stopPropagation();
                               onSelectClip(clip.id);
-                            }
-                          }}
-                          onPointerMove={handleDragMove}
-                          onPointerUp={handleDragEnd}
-                          onPointerCancel={handleDragEnd}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectClip(clip.id);
-                          }}
-                          className={`absolute top-0.5 bottom-0.5 rounded-lg border overflow-hidden ${tone} ${
-                            isSelected
-                              ? 'ring-2 ring-white border-transparent z-20 shadow-lg'
-                              : 'z-10'
-                          }`}
-                        >
-                          {(clip.track === 'video' || clip.track === 'pip') && clip.thumbnail && (
-                            <div
-                              className="absolute inset-0 opacity-75 pointer-events-none"
-                              style={{
-                                backgroundImage: `url("${clip.thumbnail}")`,
-                                backgroundRepeat: 'repeat-x',
-                                backgroundSize: 'auto 100%',
-                              }}
-                            />
-                          )}
-                          {(clip.track === 'video' || clip.track === 'pip') && (
-                            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30 pointer-events-none" />
-                          )}
-
-                          {clip.track === 'audio' && clip.waveform && (
-                            <AudioWaveformSvg waveform={clip.waveform} />
-                          )}
-
-                          {(clip.track === 'video' || clip.track === 'pip') && clip.transitionIn !== 'none' && (
-                            <div className="absolute left-1.5 top-1 w-2.5 h-2.5 rotate-45 bg-[#f24957] border border-[#0c0b0e] z-10 pointer-events-none" />
-                          )}
-
-                          {/* Beat markers along clip */}
-                          {clip.beats &&
-                            clip.beats.map((bOff, idx) => (
+                            }}
+                            className={`absolute top-0.5 bottom-0.5 rounded-lg border overflow-hidden ${tone} ${
+                              isSelected
+                                ? 'ring-2 ring-white border-transparent z-20 shadow-lg'
+                                : 'z-10'
+                            }`}
+                          >
+                            {(clip.track === 'video' || clip.track === 'pip') && clip.thumbnail && (
                               <div
-                                key={idx}
-                                style={{ left: `${bOff * zoom}px` }}
-                                className="absolute bottom-1 w-2 h-2 -ml-1 rotate-45 bg-amber-400 border border-black z-20 pointer-events-none"
+                                className="absolute inset-0 opacity-75 pointer-events-none"
+                                style={{
+                                  backgroundImage: `url("${clip.thumbnail}")`,
+                                  backgroundRepeat: 'repeat-x',
+                                  backgroundSize: 'auto 100%',
+                                }}
                               />
-                            ))}
+                            )}
+                            {(clip.track === 'video' || clip.track === 'pip') && (
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30 pointer-events-none" />
+                            )}
 
-                          <div className="relative z-10 h-full px-2.5 py-0.5 flex items-center justify-between gap-1 pointer-events-none">
-                            <span
-                              dir={
-                                clip.kind === 'text'
-                                  ? clip.text?.direction === 'ltr'
-                                    ? 'ltr'
-                                    : clip.text?.direction === 'rtl' || containsArabicText(clip.text?.content || clip.name)
-                                    ? 'rtl'
-                                    : 'auto'
-                                  : undefined
-                              }
-                              className="text-[10px] font-semibold text-white truncate drop-shadow"
-                            >
-                              {clip.kind === 'text' ? clip.text?.content || clip.name : clip.name}
-                            </span>
-                            <span className="text-[9px] font-mono-tabular text-neutral-200/90 shrink-0">
-                              {clip.duration.toFixed(1)}s
-                            </span>
+                            {clip.track === 'audio' && clip.waveform && (
+                              <AudioWaveformSvg waveform={clip.waveform} />
+                            )}
+
+                            {clip.track === 'pip' && hasTransition && (
+                              <div className="absolute left-1.5 top-1 w-2.5 h-2.5 rotate-45 bg-[#f24957] border border-[#0c0b0e] z-10 pointer-events-none" />
+                            )}
+
+                            {/* Beat markers along clip */}
+                            {clip.beats &&
+                              clip.beats.map((bOff, idx) => (
+                                <div
+                                  key={idx}
+                                  style={{ left: `${bOff * zoom}px` }}
+                                  className="absolute bottom-1 w-2 h-2 -ml-1 rotate-45 bg-amber-400 border border-black z-20 pointer-events-none"
+                                />
+                              ))}
+
+                            <div className="relative z-10 h-full px-2.5 py-0.5 flex items-center justify-between gap-1 pointer-events-none">
+                              <span
+                                dir={
+                                  clip.kind === 'text'
+                                    ? clip.text?.direction === 'ltr'
+                                      ? 'ltr'
+                                      : clip.text?.direction === 'rtl' || containsArabicText(clip.text?.content || clip.name)
+                                      ? 'rtl'
+                                      : 'auto'
+                                    : undefined
+                                }
+                                className="text-[10px] font-semibold text-white truncate drop-shadow inline-flex items-center gap-1"
+                              >
+                                {isEffect && <Sparkles className="w-3 h-3 text-violet-300 shrink-0" />}
+                                <span className="truncate">
+                                  {clip.kind === 'text' ? clip.text?.content || clip.name : clip.name}
+                                </span>
+                              </span>
+                              <span className="text-[9px] font-mono-tabular text-neutral-200/90 shrink-0">
+                                {isEffect ? `${clip.effectIntensity ?? 75}%` : `${clip.duration.toFixed(1)}s`}
+                              </span>
+                            </div>
+
+                            {isSelected && (
+                              <>
+                                <div
+                                  style={{ touchAction: 'none' }}
+                                  onPointerDown={(e) => startDrag(e, clip, 'trim-left')}
+                                  onPointerMove={handleDragMove}
+                                  onPointerUp={handleDragEnd}
+                                  onPointerCancel={handleDragEnd}
+                                  className="absolute left-0 top-0 bottom-0 w-5 bg-white text-[#0d0e11] flex items-center justify-center cursor-ew-resize z-30"
+                                >
+                                  <div className="w-[2.5px] h-4 rounded-full bg-[#0d0e11]" />
+                                </div>
+                                <div
+                                  style={{ touchAction: 'none' }}
+                                  onPointerDown={(e) => startDrag(e, clip, 'trim-right')}
+                                  onPointerMove={handleDragMove}
+                                  onPointerUp={handleDragEnd}
+                                  onPointerCancel={handleDragEnd}
+                                  className="absolute right-0 top-0 bottom-0 w-5 bg-white text-[#0d0e11] flex items-center justify-center cursor-ew-resize z-30"
+                                >
+                                  <div className="w-[2.5px] h-4 rounded-full bg-[#0d0e11]" />
+                                </div>
+                              </>
+                            )}
                           </div>
 
-                          {isSelected && (
-                            <>
-                              <div
-                                style={{ touchAction: 'none' }}
-                                onPointerDown={(e) => startDrag(e, clip, 'trim-left')}
-                                onPointerMove={handleDragMove}
-                                onPointerUp={handleDragEnd}
-                                onPointerCancel={handleDragEnd}
-                                className="absolute left-0 top-0 bottom-0 w-5 bg-white text-[#0d0e11] flex items-center justify-center cursor-ew-resize z-30"
+                          {/* Tappable CapCut-style Cut Junction Transition Badge between adjacent video clips */}
+                          {hasAdjacentCut && onOpenTransitionForClip && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                triggerHaptic('light');
+                                onOpenTransitionForClip(clip.id);
+                              }}
+                              style={{ left: `${leftPx}px` }}
+                              aria-label={t(lang, 'tabTransitions')}
+                              title={t(lang, 'tabTransitions')}
+                              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 flex items-center justify-center z-30 cursor-pointer group"
+                            >
+                              <span
+                                className={`w-6 h-6 rounded-md border flex items-center justify-center shadow-md transition-transform group-active:scale-90 ${
+                                  hasTransition
+                                    ? 'bg-[#f24957] border-white text-white shadow-[#f24957]/40'
+                                    : 'bg-[#171923]/95 border-white/35 text-neutral-200 hover:border-white'
+                                }`}
                               >
-                                <div className="w-[2.5px] h-4 rounded-full bg-[#0d0e11]" />
-                              </div>
-                              <div
-                                style={{ touchAction: 'none' }}
-                                onPointerDown={(e) => startDrag(e, clip, 'trim-right')}
-                                onPointerMove={handleDragMove}
-                                onPointerUp={handleDragEnd}
-                                onPointerCancel={handleDragEnd}
-                                className="absolute right-0 top-0 bottom-0 w-5 bg-white text-[#0d0e11] flex items-center justify-center cursor-ew-resize z-30"
-                              >
-                                <div className="w-[2.5px] h-4 rounded-full bg-[#0d0e11]" />
-                              </div>
-                            </>
+                                {hasTransition ? (
+                                  <Sparkles className="w-3 h-3" />
+                                ) : (
+                                  <span className="w-2.5 h-2.5 border-l-2 border-r-2 border-current rounded-[1px]" />
+                                )}
+                              </span>
+                            </button>
                           )}
-                        </div>
+                        </React.Fragment>
                       );
                     })}
 
@@ -1269,4 +1317,4 @@ export function MobileTimeline({
       </div>
     </div>
   );
-}
+});

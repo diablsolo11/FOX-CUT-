@@ -117,6 +117,30 @@ export function StickerIcon({
   className?: string;
 }) {
   switch (type) {
+    case 'emoji-fire':
+      return <span className="text-xl leading-none select-none">🔥</span>;
+    case 'emoji-love':
+      return <span className="text-xl leading-none select-none">😍</span>;
+    case 'emoji-laugh':
+      return <span className="text-xl leading-none select-none">😂</span>;
+    case 'emoji-100':
+      return <span className="text-xl leading-none select-none">💯</span>;
+    case 'emoji-clap':
+      return <span className="text-xl leading-none select-none">👏</span>;
+    case 'emoji-wow':
+      return <span className="text-xl leading-none select-none">🤯</span>;
+    case 'emoji-crown':
+      return <span className="text-xl leading-none select-none">👑</span>;
+    case 'emoji-sparkles':
+      return <span className="text-xl leading-none select-none">✨</span>;
+    case 'custom-png':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" className={className}>
+          <rect x="3" y="4" width="18" height="16" rx="3" />
+          <circle cx="9" cy="10" r="1.8" fill={color} />
+          <path d="M5 17l4.5-4.5 3.5 3.5 2.5-2.5L19 17" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
     case 'redfox':
       return (
         <svg viewBox="0 0 24 24" fill={color} className={className}>

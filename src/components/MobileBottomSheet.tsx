@@ -43,7 +43,11 @@ import {
 import { containsArabicText } from '../engine/arabicFonts';
 import { audioEngine } from '../engine/audioSynth';
 import { applyClipSpeed, CLIP_SPEED_PRESETS } from '../engine/mediaUtils';
-import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
+import {
+  requestMicrophonePermission,
+  requestPhoneMediaPermissions,
+  triggerHaptic,
+} from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
@@ -126,6 +130,8 @@ interface MobileBottomSheetProps {
   onAddTextPreset: (templateId: string, customContent?: string) => void;
   onAddCaptions: (segments: CaptionSegment[], style: CaptionStyleId) => void;
   onAddSticker: (type: StickerType) => void;
+  onImportCustomSticker?: (file: File) => void;
+  onAddTimelineEffect?: (effectId: string, intensity?: number) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
   onChangeTransitionDuration: (duration: number) => void;
@@ -206,6 +212,8 @@ export function MobileBottomSheet({
   onAddTextPreset,
   onAddCaptions,
   onAddSticker,
+  onImportCustomSticker,
+  onAddTimelineEffect,
   onApplyFilter,
   onApplyTransition,
   onChangeTransitionDuration,
@@ -218,11 +226,14 @@ export function MobileBottomSheet({
   const photoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const stickerPngInputRef = useRef<HTMLInputElement | null>(null);
   const [previewAudioId, setPreviewAudioId] = useState<string | null>(null);
   const [mediaGalleryTab, setMediaGalleryTab] = useState<'video' | 'image'>('video');
   const [inspectorTab, setInspectorTab] = useState<'basic' | 'color' | 'motion'>('basic');
   const [animTab, setAnimTab] = useState<'motion' | 'transitions'>('motion');
   const [effectsTab, setEffectsTab] = useState<EffectsCategoryTab>(effectsInitialTab);
+  const [effectTargetMode, setEffectTargetMode] = useState<'clip' | 'timeline'>('clip');
+  const [timelineFxIntensity, setTimelineFxIntensity] = useState<number>(75);
   const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
@@ -548,6 +559,39 @@ export function MobileBottomSheet({
         onCommit={() => updater((c) => c, true)}
       />
       <TouchSlider
+        label={t(lang, 'exposure')}
+        value={clip.adjustments.exposure || 0}
+        min={-60}
+        max={60}
+        onChange={(v) => updater((c) => ({ ...c, adjustments: { ...c.adjustments, exposure: v } }))}
+        onCommit={() => updater((c) => c, true)}
+      />
+      <TouchSlider
+        label={t(lang, 'highlights')}
+        value={clip.adjustments.highlights || 0}
+        min={-60}
+        max={60}
+        onChange={(v) => updater((c) => ({ ...c, adjustments: { ...c.adjustments, highlights: v } }))}
+        onCommit={() => updater((c) => c, true)}
+      />
+      <TouchSlider
+        label={t(lang, 'shadows')}
+        value={clip.adjustments.shadows || 0}
+        min={-60}
+        max={60}
+        onChange={(v) => updater((c) => ({ ...c, adjustments: { ...c.adjustments, shadows: v } }))}
+        onCommit={() => updater((c) => c, true)}
+      />
+      <TouchSlider
+        label={t(lang, 'sharpness')}
+        value={clip.adjustments.sharpness || 0}
+        min={0}
+        max={100}
+        unit="%"
+        onChange={(v) => updater((c) => ({ ...c, adjustments: { ...c.adjustments, sharpness: v } }))}
+        onCommit={() => updater((c) => c, true)}
+      />
+      <TouchSlider
         label={t(lang, 'warmth')}
         value={clip.adjustments.warmth}
         min={-60}
@@ -594,10 +638,11 @@ export function MobileBottomSheet({
       />
       <button
         type="button"
-        onClick={() =>
-          updater((c) => ({ ...c, filterId: 'none', adjustments: { ...DEFAULT_ADJUSTMENTS } }), true)
-        }
-        className="w-full min-h-[44px] rounded-xl bg-[#1a1e28] border border-white/10 text-xs text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer"
+        onClick={() => {
+          triggerHaptic('light');
+          updater((c) => ({ ...c, filterId: 'none', adjustments: { ...DEFAULT_ADJUSTMENTS } }), true);
+        }}
+        className="w-full min-h-[44px] rounded-xl bg-[#1a1e28] border border-white/10 text-xs text-neutral-300 flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform"
       >
         <RotateCcw className="w-3.5 h-3.5" />
         <span>{t(lang, 'resetAll')}</span>
@@ -1436,17 +1481,33 @@ export function MobileBottomSheet({
           )}
 
           {sheet === 'transitions' && (
-            <div className="space-y-4">
+            <div className="space-y-3.5">
               {activeVisualClip && (
-                <TouchSlider
-                  label={t(lang, 'transitionDuration')}
-                  value={activeVisualClip.transitionDuration}
-                  min={0.2}
-                  max={1.8}
-                  step={0.05}
-                  unit="s"
-                  onChange={onChangeTransitionDuration}
-                />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-neutral-400 truncate">
+                      {t(lang, 'tapTransitionHint')}
+                    </span>
+                    {activeVisualClip.transitionIn !== 'none' && (
+                      <button
+                        type="button"
+                        onClick={() => onApplyTransition('none')}
+                        className="px-2.5 min-h-[32px] rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-300 text-[11px] font-semibold cursor-pointer shrink-0 active:scale-95 transition-transform"
+                      >
+                        {t(lang, 'removeTransition')}
+                      </button>
+                    )}
+                  </div>
+                  <TouchSlider
+                    label={t(lang, 'transitionDuration')}
+                    value={Math.max(0.2, Math.min(1.5, activeVisualClip.transitionDuration || 0.5))}
+                    min={0.2}
+                    max={1.5}
+                    step={0.05}
+                    unit="s"
+                    onChange={onChangeTransitionDuration}
+                  />
+                </div>
               )}
               <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
                 {TRANSITION_PRESETS.map((tr) => {
@@ -1555,9 +1616,52 @@ export function MobileBottomSheet({
             )
           )}
 
-          {sheet === 'effects' && (
-            activeVisualClip ? (
+          {sheet === 'effects' && (() => {
+            const editingEffectSpan = selectedClip?.kind === 'effect' ? selectedClip : null;
+            const targetClip = editingEffectSpan || activeVisualClip;
+            const isTimelineMode = !editingEffectSpan && effectTargetMode === 'timeline';
+            const currentIntensity = editingEffectSpan
+              ? editingEffectSpan.effectIntensity ?? 75
+              : isTimelineMode
+              ? timelineFxIntensity
+              : activeVisualClip?.effectIntensity ?? 75;
+
+            return (
               <div className="space-y-3">
+                {/* Mode switch: apply effect directly on clip OR stack as independent Timeline Effect Span */}
+                {!editingEffectSpan && onAddTimelineEffect && (
+                  <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#0e1015] border border-white/[0.06]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setEffectTargetMode('clip');
+                      }}
+                      className={`min-h-[38px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        effectTargetMode === 'clip'
+                          ? 'bg-[#222733] text-[#f24957]'
+                          : 'text-neutral-400'
+                      }`}
+                    >
+                      {t(lang, 'effectModeClip')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('light');
+                        setEffectTargetMode('timeline');
+                      }}
+                      className={`min-h-[38px] rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                        effectTargetMode === 'timeline'
+                          ? 'bg-[#222733] text-violet-300'
+                          : 'text-neutral-400'
+                      }`}
+                    >
+                      {t(lang, 'effectModeTimeline')}
+                    </button>
+                  </div>
+                )}
+
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {(
                     [
@@ -1583,66 +1687,131 @@ export function MobileBottomSheet({
                   ))}
                 </div>
 
-                {(activeVisualClip.effectId && activeVisualClip.effectId !== 'none') && (
+                {(isTimelineMode || (targetClip && targetClip.effectId && targetClip.effectId !== 'none')) && (
                   <TouchSlider
                     label={t(lang, 'effectIntensity')}
-                    value={activeVisualClip.effectIntensity ?? 75}
-                    min={15}
+                    value={currentIntensity}
+                    min={0}
                     max={100}
                     unit="%"
-                    onChange={(v) => patchVisual((c) => ({ ...c, effectIntensity: v }))}
-                    onCommit={() => patchVisual((c) => c, true)}
+                    onChange={(v) => {
+                      if (editingEffectSpan) {
+                        onUpdateClip(editingEffectSpan.id, (c) => ({ ...c, effectIntensity: v }), false);
+                      } else if (isTimelineMode) {
+                        setTimelineFxIntensity(v);
+                      } else {
+                        patchVisual((c) => ({ ...c, effectIntensity: v }));
+                      }
+                    }}
+                    onCommit={() => {
+                      if (editingEffectSpan) {
+                        onUpdateClip(editingEffectSpan.id, (c) => c, true);
+                      } else if (!isTimelineMode) {
+                        patchVisual((c) => c, true);
+                      }
+                    }}
                   />
                 )}
 
-                <div className="grid grid-cols-3 gap-2">
-                  {VIDEO_EFFECT_PRESETS.filter(
-                    (ef) => effectsTab === 'all' || ef.id === 'none' || ef.category === effectsTab
-                  ).map((ef) => {
-                    const active = (activeVisualClip.effectId || 'none') === ef.id;
-                    return (
-                      <button
-                        key={ef.id}
-                        type="button"
-                        onClick={() =>
-                          patchVisual(
-                            (c) => ({
-                              ...c,
-                              effectId: ef.id,
-                              effectIntensity: c.effectIntensity ?? 75,
-                            }),
-                            true
-                          )
-                        }
-                        className={`min-h-[64px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
-                          active
-                            ? 'bg-[#f24957]/18 border-[#f24957] text-[#f24957] ring-1 ring-[#f24957]/50'
-                            : 'bg-[#1a1e28] border-white/10 text-neutral-200'
-                        }`}
-                      >
-                        <div
-                          className="w-8 h-8 rounded-xl border border-white/15"
-                          style={{ background: ef.previewGradient }}
-                        />
-                        <span className="text-[11px] font-semibold truncate max-w-full">
-                          {lang === 'ar' ? ef.nameAr : ef.nameEn}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                {targetClip || isTimelineMode ? (
+                  <div className="grid grid-cols-3 gap-2">
+                    {VIDEO_EFFECT_PRESETS.filter(
+                      (ef) =>
+                        (!isTimelineMode || ef.id !== 'none') &&
+                        (effectsTab === 'all' || ef.id === 'none' || ef.category === effectsTab)
+                    ).map((ef) => {
+                      const active = !isTimelineMode && (targetClip?.effectId || 'none') === ef.id;
+                      return (
+                        <button
+                          key={ef.id}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('light');
+                            if (editingEffectSpan) {
+                              const label = lang === 'ar' ? ef.nameAr : ef.nameEn;
+                              onUpdateClip(
+                                editingEffectSpan.id,
+                                (c) => ({
+                                  ...c,
+                                  name: label,
+                                  effectId: ef.id,
+                                  effectIntensity: c.effectIntensity ?? 75,
+                                }),
+                                true
+                              );
+                            } else if (isTimelineMode && onAddTimelineEffect) {
+                              onAddTimelineEffect(ef.id, timelineFxIntensity);
+                              onClose();
+                            } else {
+                              patchVisual(
+                                (c) => ({
+                                  ...c,
+                                  effectId: ef.id,
+                                  effectIntensity: c.effectIntensity ?? 75,
+                                }),
+                                true
+                              );
+                            }
+                          }}
+                          className={`min-h-[64px] p-2.5 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
+                            active
+                              ? 'bg-[#f24957]/18 border-[#f24957] text-[#f24957] ring-1 ring-[#f24957]/50'
+                              : isTimelineMode
+                              ? 'bg-[#1a1e28] border-violet-400/25 text-neutral-200 active:border-violet-400'
+                              : 'bg-[#1a1e28] border-white/10 text-neutral-200'
+                          }`}
+                        >
+                          <div
+                            className="w-8 h-8 rounded-xl border border-white/15"
+                            style={{ background: ef.previewGradient }}
+                          />
+                          <span className="text-[11px] font-semibold truncate max-w-full">
+                            {lang === 'ar' ? ef.nameAr : ef.nameEn}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400 text-center py-6">{t(lang, 'selectClipHint')}</p>
+                )}
               </div>
-            ) : (
-              <p className="text-xs text-neutral-400 text-center py-6">{t(lang, 'selectClipHint')}</p>
-            )
-          )}
+            );
+          })()}
 
           {sheet === 'stickers' && (
             <div className="space-y-3">
+              {onImportCustomSticker && (
+                <>
+                  <input
+                    ref={stickerPngInputRef}
+                    type="file"
+                    accept="image/png,image/webp,image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) {
+                        onImportCustomSticker(file);
+                        onClose();
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => stickerPngInputRef.current?.click()}
+                    className="w-full min-h-[46px] px-3.5 rounded-2xl bg-[#1a1e28] border border-dashed border-[#f24957]/55 text-[#f24957] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-transform"
+                  >
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span>{t(lang, 'importPngSticker')}</span>
+                  </button>
+                </>
+              )}
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {(
                   [
                     ['all', `${t(lang, 'stickerCatAll')} (${STICKER_PRESETS.length})`],
+                    ['emojis', t(lang, 'stickerCatEmojis')],
                     ['social', t(lang, 'stickerCatSocial')],
                     ['editing', t(lang, 'stickerCatEditing')],
                     ['arrows', t(lang, 'stickerCatArrows')],

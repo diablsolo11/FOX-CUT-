@@ -101,6 +101,27 @@ export async function hydrateProjectMedia(project: EditorProject): Promise<Edito
   let changed = false;
   const hydratedClips = await Promise.all(
     project.clips.map(async (clip) => {
+      if (clip.kind === 'sticker' && clip.sticker?.stickerType === 'custom-png') {
+        const key = clip.sticker.mediaStorageId || clip.mediaStorageId || clip.assetId;
+        if (!key) return clip;
+        const freshUrl = await getHydratedMediaUrl(key);
+        if (!freshUrl) return clip;
+        if (freshUrl !== clip.sticker.customImageSrc || freshUrl !== clip.src || clip.mediaStorageId !== key) {
+          changed = true;
+          return {
+            ...clip,
+            mediaStorageId: key,
+            src: freshUrl,
+            thumbnail: freshUrl,
+            sticker: {
+              ...clip.sticker,
+              customImageSrc: freshUrl,
+              mediaStorageId: key,
+            },
+          };
+        }
+        return clip;
+      }
       if (clip.kind !== 'video' && clip.kind !== 'image' && clip.kind !== 'audio') {
         return clip;
       }
@@ -183,6 +204,7 @@ export async function pruneOrphanedVaultMedia(activeProjects: EditorProject[]): 
       for (const clip of proj.clips) {
         if (clip.mediaStorageId) usedIds.add(clip.mediaStorageId);
         if (clip.assetId) usedIds.add(clip.assetId);
+        if (clip.sticker?.mediaStorageId) usedIds.add(clip.sticker.mediaStorageId);
       }
     }
     const db = await openMediaDb();

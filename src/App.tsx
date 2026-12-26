@@ -17,11 +17,12 @@ import {
   STARTER_VISUAL_ASSETS,
   STICKER_PRESETS,
   TEXT_PRESET_TEMPLATES,
+  VIDEO_EFFECT_PRESETS,
 } from './data/presets';
 import { CaptionSegment, CaptionStyleId } from './components/AutoCaptionsPanel';
 import { ensureOfflineArabicFontsLoaded } from './engine/arabicFonts';
 import { audioEngine } from './engine/audioSynth';
-import { MediaCache, renderFrameToCanvas } from './engine/canvasRenderer';
+import { MediaCache, pruneRendererCaches, renderFrameToCanvas } from './engine/canvasRenderer';
 import {
   BackgroundDownloadState,
   enforceNonOverlappingSegments,
@@ -47,6 +48,7 @@ import {
   registerBackNavigationListener,
   requestPhoneMediaPermissions,
   setScreenKeepAwake,
+  triggerHaptic,
 } from './engine/nativeBridge';
 import { t } from './i18n/translations';
 import {
@@ -358,7 +360,12 @@ export default function App() {
     const neededVideos = new Set<string>();
 
     STARTER_VISUAL_ASSETS.forEach((a) => neededImages.add(a.src));
+    const activeClipIds = new Set<string>();
     project.clips.forEach((clip) => {
+      activeClipIds.add(clip.id);
+      if (clip.kind === 'sticker' && clip.sticker?.customImageSrc) {
+        neededImages.add(clip.sticker.customImageSrc);
+      }
       if (!clip.src) return;
       if (clip.kind === 'image') neededImages.add(clip.src);
       if (clip.kind === 'video') neededVideos.add(clip.src);
@@ -392,6 +399,26 @@ export default function App() {
       };
       cache.videos.set(src, video);
     });
+
+    // Promptly release unused video decoders, image bitmaps, and offscreen GPU caches on low/mid-tier devices
+    cache.videos.forEach((video, src) => {
+      if (!neededVideos.has(src)) {
+        try {
+          video.pause();
+          video.removeAttribute('src');
+          video.load();
+        } catch {
+          // ignore cleanup errors
+        }
+        cache.videos.delete(src);
+      }
+    });
+    cache.images.forEach((_img, src) => {
+      if (!neededImages.has(src)) {
+        cache.images.delete(src);
+      }
+    });
+    pruneRendererCaches(activeClipIds, neededImages);
   }, [project.clips]);
 
   // Commit state change with undo history
@@ -1099,7 +1126,7 @@ export default function App() {
     [currentTime, commitProject]
   );
 
-  // Add pure icon-only Sticker overlay centered at playhead (user resizes freely on canvas or slider)
+  // Add pure icon-only or emoji Sticker overlay centered at playhead (user resizes/rotates freely on canvas)
   const handleAddSticker = useCallback(
     (type: StickerType) => {
       const preset = STICKER_PRESETS.find((s) => s.type === type);
@@ -1121,12 +1148,90 @@ export default function App() {
           label: '',
           accentColor: preset.accentColor,
           animation: 'pop',
+          emoji: preset.emoji,
         },
       });
       commitProject((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
       setSelectedClipId(newClip.id);
+      triggerHaptic('light');
     },
     [currentTime, lang, commitProject]
+  );
+
+  // Import custom transparent PNG/WebP sticker from device gallery (persisted in IndexedDB vault)
+  const handleImportCustomSticker = useCallback(
+    async (file: File) => {
+      try {
+        const asset = await createMediaAssetFromFile(file);
+        if (!asset || asset.kind !== 'image') return;
+        const storageId = asset.mediaStorageId || asset.id;
+        const cleanName = asset.name.replace(/\.[^/.]+$/, '').slice(0, 22) || t(lang, 'customPngSticker');
+
+        // Pre-warm image directly in mediaCache for instant first-frame visibility
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => setMediaVersion((v) => v + 1);
+        img.src = asset.src;
+        mediaCacheRef.current.images.set(asset.src, img);
+
+        const newClip = createBaseClip({
+          id: `sticker-png-${Date.now()}`,
+          track: 'overlay',
+          kind: 'sticker',
+          name: cleanName,
+          assetId: asset.id,
+          mediaStorageId: storageId,
+          src: asset.src,
+          thumbnail: asset.src,
+          start: Number(currentTime.toFixed(2)),
+          duration: 3.5,
+          mediaDuration: 30,
+          x: 0.5,
+          y: 0.5,
+          scale: 1.05,
+          sticker: {
+            stickerType: 'custom-png',
+            label: '',
+            accentColor: '#ffffff',
+            animation: 'pop',
+            customImageSrc: asset.src,
+            mediaStorageId: storageId,
+          },
+        });
+        commitProject((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
+        setSelectedClipId(newClip.id);
+        triggerHaptic('medium');
+      } catch {
+        // ignore malformed file
+      }
+    },
+    [currentTime, lang, commitProject]
+  );
+
+  // Add a draggable/resizable lightweight Effect span to the timeline at playhead
+  const handleAddTimelineEffect = useCallback(
+    (effectId: string, intensity = 75) => {
+      if (!effectId || effectId === 'none') return;
+      const preset = VIDEO_EFFECT_PRESETS.find((e) => e.id === effectId);
+      const label = preset ? (lang === 'ar' ? preset.nameAr : preset.nameEn) : effectId;
+      const remaining = Math.max(1.2, totalDuration - currentTime);
+      const spanDur = Number(Math.min(3.5, remaining > 0.5 ? remaining : 3.0).toFixed(2));
+      const newClip = createBaseClip({
+        id: `fx-${Date.now()}`,
+        track: 'overlay',
+        kind: 'effect',
+        name: label,
+        start: Number(currentTime.toFixed(2)),
+        duration: spanDur,
+        mediaDuration: 60,
+        effectId,
+        effectIntensity: Math.max(0, Math.min(100, Math.round(intensity))),
+      });
+      commitProject((prev) => ({ ...prev, clips: [...prev.clips, newClip] }));
+      setSelectedClipId(newClip.id);
+      triggerHaptic('light');
+    },
+    [currentTime, totalDuration, lang, commitProject]
   );
 
   // Split selected clip at exact playhead position (keeps red playhead dead-aligned to the cut)
@@ -1157,6 +1262,7 @@ export default function App() {
     setCurrentTime(splitTime);
     currentTimeRef.current = splitTime;
     setSelectedClipId(secondHalf.id);
+    triggerHaptic('medium');
   }, [selectedClipId, project.clips, project.tracks, currentTime, commitProject]);
 
   // Duplicate selected clip
@@ -1309,6 +1415,7 @@ export default function App() {
       if (!target) return;
       setSelectedClipId(target.id);
       handleUpdateClip(target.id, (c) => ({ ...c, filterId }), true);
+      triggerHaptic('light');
     },
     [selectedClip, project.clips, currentTime, handleUpdateClip]
   );
@@ -1324,6 +1431,7 @@ export default function App() {
       if (!target) return;
       setSelectedClipId(target.id);
       handleUpdateClip(target.id, (c) => ({ ...c, transitionIn }), true);
+      triggerHaptic('light');
     },
     [selectedClip, project.clips, currentTime, handleUpdateClip]
   );
@@ -2071,6 +2179,8 @@ export default function App() {
           onAddTextPreset={handleAddTextPreset}
           onAddCaptions={handleAddCaptions}
           onAddSticker={handleAddSticker}
+          onImportCustomSticker={(file) => void handleImportCustomSticker(file)}
+          onAddTimelineEffect={handleAddTimelineEffect}
           onApplyFilter={handleApplyFilter}
           onApplyTransition={handleApplyTransition}
           onChangeTransitionDuration={handleChangeTransitionDuration}
@@ -2117,6 +2227,7 @@ export default function App() {
               onAddTextPreset={handleAddTextPreset}
               onAddCaptions={handleAddCaptions}
               onAddSticker={handleAddSticker}
+              onImportCustomSticker={(file) => void handleImportCustomSticker(file)}
               onApplyFilter={handleApplyFilter}
               onApplyTransition={handleApplyTransition}
               onChangeTransitionDuration={handleChangeTransitionDuration}
