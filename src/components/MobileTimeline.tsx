@@ -11,6 +11,7 @@ import {
   Music,
   Pencil,
   Plus,
+  Scissors,
   Type,
   Volume2,
   VolumeX,
@@ -18,7 +19,9 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { containsArabicText } from '../engine/arabicFonts';
 import { formatShortTime } from '../engine/mediaUtils';
+import { triggerHaptic } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import { EditorProject, Language, TimelineClip, TrackType } from '../types/editor';
 
@@ -44,6 +47,8 @@ interface MobileTimelineProps {
   onToggleSnap: () => void;
   onChangeZoom: (zoom: number) => void;
   onAlignClips: () => void;
+  onSplitAtPlayhead?: () => void;
+  canSplit?: boolean;
   onUpdateClipTiming: (
     clipId: string,
     patch: { start?: number; duration?: number; trimStart?: number; track?: TrackType; laneIndex?: number },
@@ -115,10 +120,17 @@ export function MobileTimeline({
   onToggleSnap,
   onChangeZoom,
   onAlignClips,
+  onSplitAtPlayhead,
+  canSplit = false,
   onUpdateClipTiming,
 }: MobileTimelineProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const playheadRef = useRef<HTMLDivElement | null>(null);
+  const lastSnapRef = useRef<number | null>(null);
+  const scrubRafRef = useRef<number | null>(null);
+  const pendingScrubXRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const pendingDragRef = useRef<{ clientX: number; clientY: number } | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
   const [activeSnapSec, setActiveSnapSec] = useState<number | null>(null);
   const [hoverLaneKey, setHoverLaneKey] = useState<string | null>(null);
@@ -229,6 +241,8 @@ export function MobileTimeline({
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      if (scrubRafRef.current !== null) cancelAnimationFrame(scrubRafRef.current);
+      if (dragRafRef.current !== null) cancelAnimationFrame(dragRafRef.current);
     };
   }, []);
 
@@ -307,10 +321,18 @@ export function MobileTimeline({
     return Math.max(0, Math.min(timelineSeconds, x / zoom));
   };
 
-  // Magnetic snapping for red playhead to clip starts, cuts, and exact end of video
+  const notifySnapFeedback = (snappedTo: number | null) => {
+    setActiveSnapSec(snappedTo);
+    if (snappedTo !== null && snappedTo !== lastSnapRef.current) {
+      triggerHaptic('light');
+    }
+    lastSnapRef.current = snappedTo;
+  };
+
+  // Magnetic snapping (10px threshold) for red playhead to clip starts, cuts, and exact end of video
   const snapPlayheadTime = (rawTime: number): { time: number; snappedTo: number | null } => {
     if (!snapEnabled) return { time: rawTime, snappedTo: null };
-    const thresholdSec = 16 / zoom;
+    const thresholdSec = 10 / Math.max(1, zoomRef.current);
     const targets = new Set<number>([0]);
     if (totalDuration > 0) targets.add(Number(totalDuration.toFixed(3)));
     project.clips.forEach((c) => {
@@ -342,7 +364,7 @@ export function MobileTimeline({
 
   const findSnap = (val: number, excludeClipId: string): { value: number; snappedTo: number | null } => {
     if (!snapEnabled) return { value: val, snappedTo: null };
-    const thresholdSec = 14 / zoom;
+    const thresholdSec = 10 / Math.max(1, zoomRef.current);
     const targets = getSnapTargets(excludeClipId);
     let best = val;
     let bestDist = thresholdSec;
@@ -358,28 +380,44 @@ export function MobileTimeline({
     return { value: best, snappedTo };
   };
 
+  const flushScrub = () => {
+    scrubRafRef.current = null;
+    if (pendingScrubXRef.current === null) return;
+    const clientX = pendingScrubXRef.current;
+    pendingScrubXRef.current = null;
+    const snapped = snapPlayheadTime(getTimeFromClientX(clientX));
+    notifySnapFeedback(snapped.snappedTo);
+    onSeek(snapped.time);
+  };
+
   const handleRulerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (pinchZoomRef.current) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     setScrubbing(true);
     const snapped = snapPlayheadTime(getTimeFromClientX(e.clientX));
-    setActiveSnapSec(snapped.snappedTo);
+    notifySnapFeedback(snapped.snappedTo);
     onSeek(snapped.time);
   };
 
   const handleRulerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!scrubbing || pinchZoomRef.current) return;
     e.stopPropagation();
-    const snapped = snapPlayheadTime(getTimeFromClientX(e.clientX));
-    setActiveSnapSec(snapped.snappedTo);
-    onSeek(snapped.time);
+    pendingScrubXRef.current = e.clientX;
+    if (scrubRafRef.current === null) {
+      scrubRafRef.current = requestAnimationFrame(flushScrub);
+    }
   };
 
   const handleRulerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!scrubbing) return;
     e.stopPropagation();
+    if (scrubRafRef.current !== null) {
+      cancelAnimationFrame(scrubRafRef.current);
+      flushScrub();
+    }
     setScrubbing(false);
+    lastSnapRef.current = null;
     setActiveSnapSec(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -416,11 +454,10 @@ export function MobileTimeline({
     });
   };
 
-  const handleDragMove = (e: React.PointerEvent<HTMLElement>) => {
+  const applyDragPoint = (clientX: number, clientY: number) => {
     if (!dragInfo) return;
-    e.stopPropagation();
-    const deltaSec = (e.clientX - dragInfo.startClientX) / zoom;
-    const deltaY = e.clientY - dragInfo.startClientY;
+    const deltaSec = (clientX - dragInfo.startClientX) / Math.max(1, zoomRef.current);
+    const deltaY = clientY - dragInfo.startClientY;
     const minDur = 0.4;
 
     if (dragInfo.mode === 'move') {
@@ -428,14 +465,14 @@ export function MobileTimeline({
       const startSnap = findSnap(nextStart, dragInfo.clipId);
       if (startSnap.snappedTo !== null) {
         nextStart = startSnap.value;
-        setActiveSnapSec(startSnap.snappedTo);
+        notifySnapFeedback(startSnap.snappedTo);
       } else {
         const endSnap = findSnap(nextStart + dragInfo.origDuration, dragInfo.clipId);
         if (endSnap.snappedTo !== null) {
           nextStart = Math.max(0, endSnap.value - dragInfo.origDuration);
-          setActiveSnapSec(endSnap.snappedTo);
+          notifySnapFeedback(endSnap.snappedTo);
         } else {
-          setActiveSnapSec(null);
+          notifySnapFeedback(null);
         }
       }
 
@@ -483,7 +520,7 @@ export function MobileTimeline({
       let nextEnd = dragInfo.origStart + Math.max(minDur, dragInfo.origDuration + deltaSec);
       const endSnap = findSnap(nextEnd, dragInfo.clipId);
       nextEnd = endSnap.value;
-      setActiveSnapSec(endSnap.snappedTo);
+      notifySnapFeedback(endSnap.snappedTo);
       let nextDur = Math.max(minDur, nextEnd - dragInfo.origStart);
       if (dragInfo.kind === 'video') {
         nextDur = Math.min(nextDur, Math.max(minDur, dragInfo.mediaDuration - dragInfo.origTrimStart));
@@ -494,7 +531,7 @@ export function MobileTimeline({
       let nextStart = Math.max(0, Math.min(origEnd - minDur, dragInfo.origStart + deltaSec));
       const startSnap = findSnap(nextStart, dragInfo.clipId);
       nextStart = Math.max(0, Math.min(origEnd - minDur, startSnap.value));
-      setActiveSnapSec(startSnap.snappedTo);
+      notifySnapFeedback(startSnap.snappedTo);
       const shift = nextStart - dragInfo.origStart;
       let nextTrim = Math.max(0, dragInfo.origTrimStart + shift);
       if (dragInfo.origTrimStart + shift < 0 && dragInfo.kind === 'video') {
@@ -514,9 +551,33 @@ export function MobileTimeline({
     }
   };
 
+  const handleDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (!dragInfo) return;
+    e.stopPropagation();
+    pendingDragRef.current = { clientX: e.clientX, clientY: e.clientY };
+    if (dragRafRef.current === null) {
+      dragRafRef.current = requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        if (pendingDragRef.current) {
+          const { clientX, clientY } = pendingDragRef.current;
+          pendingDragRef.current = null;
+          applyDragPoint(clientX, clientY);
+        }
+      });
+    }
+  };
+
   const handleDragEnd = (e: React.PointerEvent<HTMLElement>) => {
     if (!dragInfo) return;
     e.stopPropagation();
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+      if (pendingDragRef.current) {
+        applyDragPoint(pendingDragRef.current.clientX, pendingDragRef.current.clientY);
+        pendingDragRef.current = null;
+      }
+    }
     const clip = project.clips.find((c) => c.id === dragInfo.clipId);
     if (clip) {
       onUpdateClipTiming(
@@ -545,6 +606,7 @@ export function MobileTimeline({
       }
     }
     setDragInfo(null);
+    lastSnapRef.current = null;
     setActiveSnapSec(null);
     setHoverLaneKey(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -701,9 +763,29 @@ export function MobileTimeline({
             <Plus className="w-3 h-3" />
             <span>A{audioLaneCount + 1}</span>
           </button>
+          {/* Quick Split at Playhead button on timeline toolbar */}
+          {onSplitAtPlayhead && (
+            <button
+              type="button"
+              disabled={!canSplit}
+              onClick={() => {
+                triggerHaptic('medium');
+                onSplitAtPlayhead();
+              }}
+              title={t(lang, 'capSplit')}
+              className={`inline-flex items-center gap-1 px-2 h-6 rounded-md text-[10px] font-bold transition-colors shrink-0 ${
+                canSplit
+                  ? 'bg-[#f24957]/20 border border-[#f24957] text-[#ff8a94] cursor-pointer active:scale-95'
+                  : 'bg-white/[0.03] border border-white/[0.06] text-neutral-600 cursor-not-allowed'
+              }`}
+            >
+              <Scissors className="w-3 h-3" />
+              <span>{t(lang, 'capSplit')}</span>
+            </button>
+          )}
         </div>
 
-        {/* Zoom - / + / Fit */}
+        {/* Zoom - / Slider / + / Fit */}
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
@@ -713,9 +795,16 @@ export function MobileTimeline({
           >
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
-          <span className="text-[10px] font-mono-tabular text-neutral-400 w-8 text-center">
-            {Math.round((zoom / 54) * 100)}%
-          </span>
+          <input
+            type="range"
+            min={16}
+            max={240}
+            step={2}
+            value={zoom}
+            aria-label="Timeline Zoom"
+            onChange={(e) => onChangeZoom(Number(e.target.value))}
+            className="studio-slider w-14 sm:w-20 h-1.5"
+          />
           <button
             type="button"
             onClick={() => onChangeZoom(Math.min(240, zoom + 16))}
@@ -724,6 +813,9 @@ export function MobileTimeline({
           >
             <ZoomIn className="w-3.5 h-3.5" />
           </button>
+          <span className="text-[9px] font-mono-tabular text-neutral-400 w-7 text-center hidden sm:inline">
+            {Math.round((zoom / 54) * 100)}%
+          </span>
           <button
             type="button"
             onClick={handleFitZoom}
@@ -987,7 +1079,18 @@ export function MobileTimeline({
                             ))}
 
                           <div className="relative z-10 h-full px-2.5 py-0.5 flex items-center justify-between gap-1 pointer-events-none">
-                            <span className="text-[10px] font-semibold text-white truncate drop-shadow">
+                            <span
+                              dir={
+                                clip.kind === 'text'
+                                  ? clip.text?.direction === 'ltr'
+                                    ? 'ltr'
+                                    : clip.text?.direction === 'rtl' || containsArabicText(clip.text?.content || clip.name)
+                                    ? 'rtl'
+                                    : 'auto'
+                                  : undefined
+                              }
+                              className="text-[10px] font-semibold text-white truncate drop-shadow"
+                            >
                               {clip.kind === 'text' ? clip.text?.content || clip.name : clip.name}
                             </span>
                             <span className="text-[9px] font-mono-tabular text-neutral-200/90 shrink-0">

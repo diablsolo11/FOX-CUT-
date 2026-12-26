@@ -19,7 +19,7 @@ import {
   TEXT_FONT_OPTIONS,
   VOICE_EFFECT_OPTIONS,
 } from '../data/presets';
-import { formatTimecode } from '../engine/mediaUtils';
+import { applyClipSpeed, formatTimecode } from '../engine/mediaUtils';
 import { t } from '../i18n/translations';
 import {
   AspectRatio,
@@ -579,11 +579,11 @@ export function InspectorPanel({
                     <SliderRow
                       label={t(lang, 'speed')}
                       value={selectedClip.speed}
-                      min={0.25}
-                      max={4}
-                      step={0.25}
+                      min={0.5}
+                      max={2}
+                      step={0.1}
                       unit="x"
-                      onChange={(v) => patch((c) => ({ ...c, speed: v }))}
+                      onChange={(v) => patch((c) => applyClipSpeed(c, v))}
                       onCommit={() => patch((c) => c, true)}
                     />
                     <SliderRow
@@ -1076,9 +1076,9 @@ export function InspectorPanel({
 
           <SliderRow
             label={t(lang, 'fadeIn')}
-            value={selectedClip.fadeIn}
+            value={Math.min(2, selectedClip.fadeIn)}
             min={0}
-            max={4}
+            max={2}
             step={0.1}
             unit="s"
             onChange={(v) => patch((c) => ({ ...c, fadeIn: v }))}
@@ -1087,9 +1087,9 @@ export function InspectorPanel({
 
           <SliderRow
             label={t(lang, 'fadeOut')}
-            value={selectedClip.fadeOut}
+            value={Math.min(2, selectedClip.fadeOut)}
             min={0}
-            max={4}
+            max={2}
             step={0.1}
             unit="s"
             onChange={(v) => patch((c) => ({ ...c, fadeOut: v }))}
@@ -1103,7 +1103,7 @@ export function InspectorPanel({
             max={2}
             step={0.1}
             unit="x"
-            onChange={(v) => patch((c) => ({ ...c, speed: v }))}
+            onChange={(v) => patch((c) => applyClipSpeed(c, v))}
             onCommit={() => patch((c) => c, true)}
           />
 

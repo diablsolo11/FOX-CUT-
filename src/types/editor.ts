@@ -205,8 +205,14 @@ export interface TextProperties {
   color: string;
   backgroundColor: string;
   backgroundOpacity: number; // 0 to 1
+  backgroundStyle?: 'none' | 'box' | 'pill';
   strokeColor: string;
   strokeWidth: number;
+  shadowColor?: string;
+  shadowBlur?: number;
+  shadowOffsetY?: number;
+  direction?: 'rtl' | 'ltr' | 'auto';
+  presetId?: string;
   align: 'left' | 'center' | 'right';
   animation: TextAnimation;
   glow?: boolean;
@@ -366,3 +372,39 @@ export interface FilterPreset {
   tintAlpha?: number;
   previewGradient: string;
 }
+
+export interface ExportOverlayAsset {
+  clipId: string;
+  startTime: number;
+  endTime: number;
+  x: number; // normalized 0..1 center X
+  y: number; // normalized 0..1 center Y
+  width: number; // pixel width of exported canvas
+  height: number; // pixel height of exported canvas
+  pngDataUrl: string;
+}
+
+export interface ClipExportConfig {
+  clipId: string;
+  track: TrackType;
+  kind: ClipKind;
+  startTime: number;
+  endTime: number;
+  trimStart: number;
+  speed: number;
+  volume: number; // 0..2
+  muted: boolean;
+  fadeIn: number; // 0..2s typical
+  fadeOut: number; // 0..2s typical
+}
+
+export interface ProjectExportConfig {
+  aspectRatio: AspectRatio;
+  width: number;
+  height: number;
+  fps: 30 | 60;
+  duration: number;
+  clips: ClipExportConfig[];
+  textOverlays: ExportOverlayAsset[];
+}
+

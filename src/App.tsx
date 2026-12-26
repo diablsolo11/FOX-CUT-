@@ -19,6 +19,7 @@ import {
   TEXT_PRESET_TEMPLATES,
 } from './data/presets';
 import { CaptionSegment, CaptionStyleId } from './components/AutoCaptionsPanel';
+import { ensureOfflineArabicFontsLoaded } from './engine/arabicFonts';
 import { audioEngine } from './engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from './engine/canvasRenderer';
 import {
@@ -38,6 +39,7 @@ import {
   createMediaAssetFromFile,
   extractWaveformFromBuffer,
   getCanvasDimensions,
+  getClipFadeGain,
   getProjectDuration,
 } from './engine/mediaUtils';
 import {
@@ -247,6 +249,11 @@ export default function App() {
   useEffect(() => {
     let mounted = true;
     void requestPhoneMediaPermissions();
+    void ensureOfflineArabicFontsLoaded().then(() => {
+      if (mounted) {
+        setMediaVersion((v) => v + 1);
+      }
+    });
 
     void (async () => {
       const vaultAssets = await loadVaultMediaAssets();
@@ -451,10 +458,10 @@ export default function App() {
           const effectiveMuted = isMuted || clip.muted || Boolean(project.tracks[clip.track]?.muted);
           const routed =
             (playing || audioEngine.hasActiveAudioFx(clip.audioFx)) &&
-            audioEngine.syncVideoAudioFx(video, clip, effectiveMuted);
+            audioEngine.syncVideoAudioFx(video, clip, effectiveMuted, undefined, time);
           if (!routed) {
             video.muted = effectiveMuted;
-            video.volume = Math.max(0, Math.min(1, clip.volume));
+            video.volume = Math.max(0, Math.min(1, getClipFadeGain(clip, time, effectiveMuted)));
           }
           const targetRate = Math.max(0.25, Math.min(4, clip.speed));
           if (Math.abs(video.playbackRate - targetRate) > 0.01) {

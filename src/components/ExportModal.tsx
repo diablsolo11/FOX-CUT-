@@ -3,7 +3,13 @@ import { CheckCircle2, Download, HardDrive, Loader2, Share2, Sun, X } from 'luci
 import { audioEngine } from '../engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
-import { isNativeAndroidApp, saveVideoToPhone, setScreenKeepAwake } from '../engine/nativeBridge';
+import {
+  isNativeAndroidApp,
+  saveNativeExportManifest,
+  saveVideoToPhone,
+  setScreenKeepAwake,
+} from '../engine/nativeBridge';
+import { exportActiveTextOverlaysManifest } from '../engine/textOverlayExporter';
 import { patchWebmDuration } from '../engine/webmDurationFix';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
@@ -147,6 +153,14 @@ export function ExportModal({
         await audioCtx.resume().catch(() => {});
       }
 
+      // Prepare crisp offline Arabic/RTL transparent PNG text overlays + clip speed/fade manifest for MediaMuxer parity
+      try {
+        const exportManifest = await exportActiveTextOverlaysManifest(project, resolution);
+        saveNativeExportManifest(JSON.stringify(exportManifest));
+      } catch {
+        // Non-fatal: continue with canvas composited export seamlessly
+      }
+
       // Pre-warm unique video elements cleanly before recording begins (prevent duplicate src conflicts!)
       const videoClips = project.clips.filter((c) => c.kind === 'video' && c.src);
       const uniqueFirstClipBySrc = new Map<string, (typeof videoClips)[number]>();
@@ -272,7 +286,7 @@ export function ExportModal({
               const isClipMuted = c.muted || Boolean(project.tracks[c.track]?.muted);
 
               if (audioDest) {
-                audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest);
+                audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest, clamped);
               }
 
               const targetRate = Math.max(0.25, Math.min(4, c.speed));

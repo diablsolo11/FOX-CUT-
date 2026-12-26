@@ -1101,6 +1101,8 @@ export function MobileStudio({
           onToggleSnap={onToggleSnap}
           onChangeZoom={onChangeZoom}
           onAlignClips={onAlignClips}
+          onSplitAtPlayhead={onSplitAtPlayhead}
+          canSplit={canSplit}
           onUpdateClipTiming={onUpdateClipTiming}
         />
       )}

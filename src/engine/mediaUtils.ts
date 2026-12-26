@@ -47,6 +47,64 @@ export function getProjectDuration(clips: TimelineClip[]): number {
   return clips.reduce((max, clip) => Math.max(max, clip.start + clip.duration), 0);
 }
 
+export const CLIP_SPEED_PRESETS = [0.5, 1, 1.5, 2] as const;
+
+/**
+ * Updates clip speed while keeping the same source media range and recalculating
+ * the timeline clip duration cleanly (e.g. 2x halves duration, 0.5x doubles it).
+ */
+export function applyClipSpeed(clip: TimelineClip, nextSpeedRaw: number): TimelineClip {
+  const nextSpeed = Number(Math.max(0.25, Math.min(4, nextSpeedRaw)).toFixed(2));
+  const prevSpeed = Math.max(0.25, clip.speed || 1);
+
+  if (clip.kind !== 'video' && clip.kind !== 'audio') {
+    return { ...clip, speed: nextSpeed };
+  }
+
+  const trimStart = Math.max(0, clip.trimStart || 0);
+  const currentSourceSpan = Math.max(0.25, clip.duration * prevSpeed);
+  const maxSourceSpan =
+    Number.isFinite(clip.mediaDuration) && clip.mediaDuration > trimStart
+      ? Math.max(0.25, clip.mediaDuration - trimStart)
+      : currentSourceSpan;
+  const clampedSourceSpan = Math.min(currentSourceSpan, maxSourceSpan);
+  const nextDuration = Number(Math.max(0.25, clampedSourceSpan / nextSpeed).toFixed(2));
+
+  return {
+    ...clip,
+    speed: nextSpeed,
+    duration: nextDuration,
+    fadeIn: Math.min(clip.fadeIn || 0, nextDuration * 0.45),
+    fadeOut: Math.min(clip.fadeOut || 0, nextDuration * 0.45),
+  };
+}
+
+/**
+ * Computes real-time smooth volume multiplier (0..2) including clip mute, track mute,
+ * and 0..2s fade-in / fade-out envelope for both audio and video clips.
+ */
+export function getClipFadeGain(
+  clip: TimelineClip,
+  timelineTime: number,
+  effectiveMuted: boolean
+): number {
+  if (effectiveMuted) return 0;
+  const baseVol = Math.max(0, Math.min(2, clip.volume ?? 1));
+  const dur = Math.max(0.05, clip.duration);
+  const local = Math.max(0, Math.min(dur, timelineTime - clip.start));
+  const fadeIn = Math.max(0, Math.min(2, clip.fadeIn || 0, dur * 0.45));
+  const fadeOut = Math.max(0, Math.min(2, clip.fadeOut || 0, dur * 0.45));
+
+  let env = 1;
+  if (fadeIn > 0.01 && local < fadeIn) {
+    env = Math.min(env, local / fadeIn);
+  }
+  if (fadeOut > 0.01 && dur - local < fadeOut) {
+    env = Math.min(env, Math.max(0, (dur - local) / fadeOut));
+  }
+  return baseVol * Math.max(0, Math.min(1, env));
+}
+
 export function extractWaveformFromBuffer(buffer: AudioBuffer, bars = 64): number[] {
   const data = buffer.getChannelData(0);
   const blockSize = Math.max(1, Math.floor(data.length / bars));

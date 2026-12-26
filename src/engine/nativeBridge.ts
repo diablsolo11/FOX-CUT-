@@ -30,12 +30,18 @@ interface CapacitorAppPlugin {
   exitApp?: () => Promise<void> | void;
 }
 
+interface CapacitorHapticsPlugin {
+  impact?: (options?: { style?: 'LIGHT' | 'MEDIUM' | 'HEAVY' }) => Promise<void> | void;
+  selectionChanged?: () => Promise<void> | void;
+}
+
 interface CapacitorGlobal {
   isNativePlatform?: () => boolean;
   Plugins?: {
     Filesystem?: CapacitorFilesystemPlugin;
     Share?: CapacitorSharePlugin;
     App?: CapacitorAppPlugin;
+    Haptics?: CapacitorHapticsPlugin;
   };
 }
 
@@ -49,6 +55,7 @@ interface AndroidMediaSaverBridge {
   writeChunk?: (sessionId: string, base64Chunk: string) => boolean;
   finishSave?: (sessionId: string) => string;
   abortSave?: (sessionId: string) => void;
+  saveExportManifest?: (manifestJson: string) => boolean;
 }
 
 interface AndroidAppControlBridge {
@@ -86,6 +93,52 @@ export function isNativeAndroidApp(): boolean {
   } catch {
     return false;
   }
+}
+
+let lastHapticMs = 0;
+
+/**
+ * Triggers a subtle haptic pulse via Capacitor Haptics when available,
+ * falling back gracefully to navigator.vibrate on supported browsers.
+ */
+export function triggerHaptic(style: 'light' | 'medium' = 'light'): void {
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  if (now - lastHapticMs < 55) return;
+  lastHapticMs = now;
+
+  try {
+    const haptics = getCapacitor()?.Plugins?.Haptics;
+    if (haptics?.impact) {
+      void haptics.impact({ style: style === 'medium' ? 'MEDIUM' : 'LIGHT' });
+      return;
+    }
+  } catch {
+    // Graceful no-op when Capacitor Haptics plugin is unavailable
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(style === 'medium' ? 12 : 6);
+    }
+  } catch {
+    // Ignore vibration denial/unsupported WebView
+  }
+}
+
+/**
+ * Optionally hands structured MediaMuxer export config (clip speeds, fades, and
+ * transparent PNG text overlays) to the native Android bridge when supported.
+ */
+export function saveNativeExportManifest(manifestJson: string): boolean {
+  try {
+    const mediaSaver = getAndroidMediaSaver();
+    if (mediaSaver?.saveExportManifest) {
+      return Boolean(mediaSaver.saveExportManifest(manifestJson));
+    }
+  } catch {
+    // Optional additive method may not exist on older APK builds
+  }
+  return false;
 }
 
 export async function requestPhoneMediaPermissions(force = false): Promise<boolean> {

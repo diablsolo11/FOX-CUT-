@@ -1,5 +1,6 @@
 import { FILTER_PRESETS } from '../data/presets';
 import { EditorProject, TimelineClip } from '../types/editor';
+import { getCanvasFontStack, resolveTextDirection } from './arabicFonts';
 
 export interface MediaCache {
   images: Map<string, HTMLImageElement>;
@@ -1083,7 +1084,7 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function drawTextOverlay(
+export function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
   time: number,
@@ -1165,8 +1166,8 @@ function drawTextOverlay(
   ctx.rotate((clip.rotation * Math.PI) / 180);
   ctx.scale(clip.scale * animScale, clip.scale * animScale);
 
-  ctx.font = `${tp.fontWeight} ${fontSizePx}px "${tp.fontFamily}", "Cairo", "IBM Plex Sans Arabic", sans-serif`;
-  ctx.direction = /[\u0600-\u06FF]/.test(visibleText) ? 'rtl' : 'ltr';
+  ctx.font = `${tp.fontWeight} ${fontSizePx}px ${getCanvasFontStack(tp.fontFamily)}`;
+  ctx.direction = resolveTextDirection(visibleText, tp.direction);
   ctx.textAlign = tp.align;
   ctx.textBaseline = 'middle';
 
@@ -1198,17 +1199,20 @@ function drawTextOverlay(
     if (m.width > maxLineWidth) maxLineWidth = m.width;
   });
 
-  const padX = fontSizePx * 0.48;
-  const padY = fontSizePx * 0.28;
+  const bgStyle = tp.backgroundStyle ?? 'box';
+  const isPill = bgStyle === 'pill';
+  const padX = fontSizePx * (isPill ? 0.62 : 0.48);
+  const padY = fontSizePx * (isPill ? 0.30 : 0.28);
   const boxW = maxLineWidth + padX * 2;
   const boxH = lines.length * lineHeight + padY * 2;
 
-  // Background box
-  if (tp.backgroundOpacity > 0.01) {
+  // Background box / pill
+  if (bgStyle !== 'none' && tp.backgroundOpacity > 0.01) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha * tp.backgroundOpacity));
     ctx.fillStyle = tp.backgroundColor;
-    drawRoundedRect(ctx, -boxW / 2, -boxH / 2, boxW, boxH, fontSizePx * 0.22);
+    const radius = isPill ? boxH / 2 : fontSizePx * 0.22;
+    drawRoundedRect(ctx, -boxW / 2, -boxH / 2, boxW, boxH, radius);
     ctx.fill();
     ctx.restore();
   }
@@ -1238,10 +1242,20 @@ function drawTextOverlay(
       ctx.shadowColor = tp.color;
       ctx.shadowBlur = fontSizePx * 0.42;
       ctx.shadowOffsetY = 0;
+    } else if (tp.shadowBlur !== undefined && tp.shadowBlur <= 0) {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetY = 0;
     } else {
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
-      ctx.shadowBlur = fontSizePx * 0.18;
-      ctx.shadowOffsetY = fontSizePx * 0.05;
+      ctx.shadowColor = tp.shadowColor || 'rgba(0, 0, 0, 0.62)';
+      ctx.shadowBlur =
+        tp.shadowBlur !== undefined
+          ? (tp.shadowBlur / 1080) * height * 1.4
+          : fontSizePx * 0.18;
+      ctx.shadowOffsetY =
+        tp.shadowOffsetY !== undefined
+          ? (tp.shadowOffsetY / 1080) * height * 1.4
+          : fontSizePx * 0.05;
     }
 
     if (tp.strokeWidth > 0) {

@@ -93,6 +93,135 @@ export const TEXT_FONT_OPTIONS: { id: TextFontFamily; label: string; sampleAr: s
   { id: 'JetBrains Mono', label: 'JetBrains · Tech', sampleAr: 'RED FOX', sampleEn: 'RED FOX' },
 ];
 
+export interface ArabicTextStylePreset {
+  id: string;
+  labelAr: string;
+  labelEn: string;
+  previewBg: string;
+  previewBorder?: string;
+  previewText: string;
+  patch: Partial<import('../types/editor').TextProperties>;
+}
+
+export const ARABIC_TEXT_STYLE_PRESETS: ArabicTextStylePreset[] = [
+  {
+    id: 'pill-dark',
+    labelAr: 'خلفية داكنة',
+    labelEn: 'Dark Pill',
+    previewBg: 'rgba(10, 12, 18, 0.82)',
+    previewText: '#ffffff',
+    patch: {
+      color: '#ffffff',
+      backgroundColor: '#090b10',
+      backgroundOpacity: 0.78,
+      backgroundStyle: 'pill',
+      strokeWidth: 0,
+      shadowColor: 'rgba(0,0,0,0.45)',
+      shadowBlur: 10,
+      shadowOffsetY: 3,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+  {
+    id: 'outline-bold',
+    labelAr: 'حد خارجي',
+    labelEn: 'Stroke Outline',
+    previewBg: 'transparent',
+    previewBorder: '#000000',
+    previewText: '#fef08a',
+    patch: {
+      color: '#fef08a',
+      backgroundOpacity: 0,
+      backgroundStyle: 'none',
+      strokeColor: '#000000',
+      strokeWidth: 6,
+      shadowColor: 'rgba(0,0,0,0.75)',
+      shadowBlur: 8,
+      shadowOffsetY: 4,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+  {
+    id: 'shadow-clean',
+    labelAr: 'ظل احترافي',
+    labelEn: 'Drop Shadow',
+    previewBg: 'transparent',
+    previewText: '#ffffff',
+    patch: {
+      color: '#ffffff',
+      backgroundOpacity: 0,
+      backgroundStyle: 'none',
+      strokeWidth: 0,
+      shadowColor: 'rgba(0,0,0,0.9)',
+      shadowBlur: 18,
+      shadowOffsetY: 6,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+  {
+    id: 'redfox-pill',
+    labelAr: 'كبسولة حمراء',
+    labelEn: 'Red Pill',
+    previewBg: 'rgba(217, 43, 58, 0.92)',
+    previewText: '#ffffff',
+    patch: {
+      color: '#ffffff',
+      backgroundColor: '#d92b3a',
+      backgroundOpacity: 0.92,
+      backgroundStyle: 'pill',
+      strokeWidth: 0,
+      shadowColor: 'rgba(217,43,58,0.45)',
+      shadowBlur: 14,
+      shadowOffsetY: 4,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+  {
+    id: 'gold-shadow',
+    labelAr: 'ذهبي فاخر',
+    labelEn: 'Gold Cinema',
+    previewBg: 'rgba(20, 14, 4, 0.55)',
+    previewText: '#fbbf24',
+    patch: {
+      color: '#fbbf24',
+      backgroundColor: '#120d04',
+      backgroundOpacity: 0.45,
+      backgroundStyle: 'pill',
+      strokeColor: '#1f1305',
+      strokeWidth: 2,
+      shadowColor: 'rgba(0,0,0,0.85)',
+      shadowBlur: 14,
+      shadowOffsetY: 4,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+  {
+    id: 'glass-rtl',
+    labelAr: 'زجاجي شفاف',
+    labelEn: 'Glass Pill',
+    previewBg: 'rgba(255, 255, 255, 0.18)',
+    previewText: '#ffffff',
+    patch: {
+      color: '#ffffff',
+      backgroundColor: '#1f2937',
+      backgroundOpacity: 0.52,
+      backgroundStyle: 'pill',
+      strokeColor: '#000000',
+      strokeWidth: 1,
+      shadowColor: 'rgba(0,0,0,0.5)',
+      shadowBlur: 10,
+      shadowOffsetY: 3,
+      glow: false,
+      direction: 'rtl',
+    },
+  },
+];
+
 function generateSeededWaveform(seed: number, length = 64, energy = 0.8): number[] {
   const arr: number[] = [];
   let s = seed;

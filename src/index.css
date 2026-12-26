@@ -2,8 +2,8 @@
 
 @layer base {
   :root {
-    --font-display: 'Cairo', system-ui, sans-serif;
-    --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-display: 'Cairo', 'Tajawal', 'Almarai', 'Noto Sans Arabic', 'Segoe UI', Tahoma, system-ui, sans-serif;
+    --font-sans: 'IBM Plex Sans Arabic', 'Cairo', 'Noto Sans Arabic', 'Segoe UI', Tahoma, system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 

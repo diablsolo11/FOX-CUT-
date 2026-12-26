@@ -1,4 +1,5 @@
 import { AudioFxSettings, SynthAudioPresetId, TimelineClip, TrackSettings } from '../types/editor';
+import { getClipFadeGain } from './mediaUtils';
 
 interface ActiveAudioEntry {
   source: AudioBufferSourceNode;
@@ -1379,14 +1380,26 @@ class StudioAudioEngine {
     video: HTMLVideoElement,
     clip: TimelineClip,
     effectiveMuted: boolean,
-    destinationNode?: AudioNode
+    destinationNode?: AudioNode,
+    timelineTime?: number
   ): boolean {
-    const needsWebAudio = Boolean(destinationNode) || this.hasActiveAudioFx(clip.audioFx);
+    const hasFade = (clip.fadeIn || 0) > 0.01 || (clip.fadeOut || 0) > 0.01;
+    const needsWebAudio =
+      Boolean(destinationNode) ||
+      this.hasActiveAudioFx(clip.audioFx) ||
+      (hasFade && timelineTime !== undefined);
     const existing = this.videoRoutes.get(video);
 
     if (!needsWebAudio && !existing) {
       return false; // Let native HTMLVideoElement play directly with zero overhead
     }
+
+    const targetGain =
+      timelineTime !== undefined
+        ? getClipFadeGain(clip, timelineTime, effectiveMuted)
+        : effectiveMuted
+        ? 0
+        : Math.max(0, Math.min(2, clip.volume));
 
     try {
       const ctx = this.ensureContext();
@@ -1404,17 +1417,13 @@ class StudioAudioEngine {
       if (!existing) {
         const source = ctx.createMediaElementSource(video);
         const gain = ctx.createGain();
-        gain.gain.value = effectiveMuted ? 0 : Math.max(0, Math.min(2, clip.volume));
+        gain.gain.value = targetGain;
         const { nodes, cleanups } = this.connectAudioFxChain(ctx, source, gain, fx);
         gain.connect(dest);
         this.videoRoutes.set(video, { source, gain, nodes, cleanups, fxKey, dest });
         this.activeVideos.add(video);
       } else {
-        existing.gain.gain.setTargetAtTime(
-          effectiveMuted ? 0 : Math.max(0, Math.min(2, clip.volume)),
-          ctx.currentTime,
-          0.02
-        );
+        existing.gain.gain.setTargetAtTime(targetGain, ctx.currentTime, 0.02);
         if (existing.fxKey !== fxKey || existing.dest !== dest) {
           existing.cleanups.forEach((fn) => fn());
           try {
