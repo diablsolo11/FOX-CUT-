@@ -179,18 +179,45 @@ export function ExportModal({
           }
         });
 
+      // Pre-warm unique video elements & await t=0 frame decode BEFORE starting recorder/audio
+      const prewarmPromises: Promise<void>[] = [];
       uniqueFirstClipBySrc.forEach((c, src) => {
         const v = mediaCache.videos.get(src);
-        if (v) {
-          if (!v.paused) v.pause();
-          const targetStart = Math.max(0, c.trimStart || 0);
-          if (v.readyState >= 1 && Math.abs(v.currentTime - targetStart) > 0.08) {
-            v.currentTime = targetStart;
-          }
+        if (!v) return;
+        if (!v.paused) v.pause();
+        const speed = Math.max(0.25, Math.min(4, c.speed || 1));
+        if (Math.abs(v.playbackRate - speed) > 0.01) {
+          v.playbackRate = speed;
+        }
+        const targetStart = Math.max(0, c.trimStart || 0);
+        if (v.readyState >= 1 && Math.abs(v.currentTime - targetStart) > 0.04) {
+          prewarmPromises.push(
+            new Promise<void>((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                v.removeEventListener('seeked', finish);
+                v.removeEventListener('loadeddata', finish);
+                resolve();
+              };
+              v.addEventListener('seeked', finish, { once: true });
+              v.addEventListener('loadeddata', finish, { once: true });
+              window.setTimeout(finish, 450);
+              try {
+                v.currentTime = targetStart;
+              } catch {
+                finish();
+              }
+            })
+          );
         }
       });
+      if (prewarmPromises.length > 0) {
+        await Promise.all(prewarmPromises);
+      }
 
-      // Draw initial clean frame before captureStream starts
+      // Draw initial clean t=0 frame before captureStream starts
       renderFrameToCanvas(ctx, project, 0, dims.width, dims.height, mediaCache, {
         isExporting: false,
         cachedTextOverlays,
@@ -213,6 +240,15 @@ export function ExportModal({
         | undefined;
 
       audioDest = audioCtx.createMediaStreamDestination();
+
+      // Pre-wire t=0 active video clip WebAudio routes BEFORE recorder.start()
+      const initialVideoClips = videoClips.filter((c) => 0 >= c.start && 0 < c.start + c.duration && !c.reversed);
+      initialVideoClips.forEach((c) => {
+        const v = mediaCache.videos.get(c.src || '');
+        if (!v) return;
+        const isClipMuted = c.muted || Boolean(project.tracks[c.track]?.muted);
+        audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest!, 0);
+      });
 
       // Continuous 0-gain silent clock bed keeps MediaRecorder's audio track streaming smoothly
       // during muted clips, gaps, or photo slideshows so audio NEVER stalls the video track.
@@ -269,21 +305,38 @@ export function ExportModal({
         recorder.onerror = finish;
       });
 
-      await audioEngine.startTimelineAudio(project.clips, project.tracks, 0, audioDest);
-      // Start WITHOUT a timeslice so Chromium/WebView writes a single clean container without 1s fragment bugs
-      recorder.start();
-
-      // Push initial t=0 frame immediately
-      if (useManualFramePush) {
-        captureVideoTrack?.requestFrame?.();
+      // Pre-decode all timeline audio buffers BEFORE starting recorder so t=0 video & audio start synchronously
+      const preparedTimelineAudio = await audioEngine.prepareTimelineAudio(project.clips, project.tracks, 0);
+      if (cancelledRef.current) {
+        setStatus('idle');
+        return;
       }
-
-      const startWall = performance.now();
-      let lastRenderedFrameIdx = 0;
-      let lastProgressPct = -1;
 
       const playPending = new WeakSet<HTMLVideoElement>();
       const lastSeekMs = new WeakMap<HTMLVideoElement, number>();
+
+      // Start recorder, push frame 0, kick off t=0 video playback, schedule audio, and capture t=0 wall clock TOGETHER
+      recorder.start();
+      if (useManualFramePush) {
+        captureVideoTrack?.requestFrame?.();
+      }
+      initialVideoClips.forEach((c) => {
+        const v = mediaCache.videos.get(c.src || '');
+        if (!v || !v.paused) return;
+        playPending.add(v);
+        void v
+          .play()
+          .catch(() => {})
+          .finally(() => {
+            playPending.delete(v);
+          });
+      });
+      audioEngine.schedulePreparedTimelineAudio(preparedTimelineAudio, 0, audioDest);
+
+      const startWall = performance.now();
+      const totalExpectedFrames = Math.max(1, Math.round(totalDuration * fps));
+      let lastRenderedFrameIdx = 0;
+      let lastProgressPct = -1;
 
       await new Promise<void>((resolve) => {
         const tick = (now: number) => {
@@ -292,7 +345,7 @@ export function ExportModal({
             return;
           }
           const elapsed = Math.max(0, (now - startWall) / 1000);
-          const targetFrameIdx = Math.floor(elapsed * fps);
+          const targetFrameIdx = Math.min(totalExpectedFrames, Math.floor(elapsed * fps));
           const isFinalFrame = elapsed >= totalDuration;
 
           if (targetFrameIdx > lastRenderedFrameIdx || isFinalFrame) {
@@ -346,7 +399,7 @@ export function ExportModal({
                   lastSeekMs.set(v, now);
                 }
               } else if (v.paused && !playPending.has(v)) {
-                if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.1) {
+                if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.08) {
                   v.currentTime = bounded;
                   lastSeekMs.set(v, now);
                 }
@@ -359,7 +412,7 @@ export function ExportModal({
                   });
               } else if (!v.paused && !v.seeking) {
                 const prevSeek = lastSeekMs.get(v) || 0;
-                if (Math.abs(v.currentTime - bounded) > 0.38 && now - prevSeek > 500) {
+                if (Math.abs(v.currentTime - bounded) > 0.16 && now - prevSeek > 280) {
                   v.currentTime = bounded;
                   lastSeekMs.set(v, now);
                 }
@@ -376,7 +429,7 @@ export function ExportModal({
                 const v = mediaCache.videos.get(src);
                 if (v && v.paused && !v.seeking && v.readyState >= 1) {
                   const targetStart = Math.max(0, c.trimStart || 0);
-                  if (Math.abs(v.currentTime - targetStart) > 0.12) {
+                  if (Math.abs(v.currentTime - targetStart) > 0.1) {
                     v.currentTime = targetStart;
                   }
                 }
@@ -395,6 +448,7 @@ export function ExportModal({
               cachedTextOverlays,
             });
 
+            // Push 1 exact captured frame per rendered slot (native CFR pipeline holds dropped slots at exact PTS)
             if (useManualFramePush) {
               captureVideoTrack?.requestFrame?.();
             }

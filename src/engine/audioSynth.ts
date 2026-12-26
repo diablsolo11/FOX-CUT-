@@ -1766,25 +1766,23 @@ class StudioAudioEngine {
     }
   }
 
-  public async startTimelineAudio(
+  public async prepareTimelineAudio(
     clips: TimelineClip[],
     tracks: TrackSettings,
-    fromTime: number,
-    destinationNode?: AudioNode
-  ): Promise<void> {
-    this.stopTimelineAudio();
-    if (tracks.audio.muted) return;
+    fromTime: number
+  ): Promise<Array<{ clip: TimelineClip; playBuffer: AudioBuffer; usedOfflineIsolation: boolean }>> {
+    if (tracks.audio.muted) return [];
+    this.ensureContext();
+    const audioClips = clips.filter((c) => c.track === 'audio' && !c.muted && c.start + c.duration > fromTime);
+    if (audioClips.length === 0) return [];
 
-    const ctx = this.ensureContext();
-    const dest = destinationNode || this.masterGain || ctx.destination;
-    // Play ALL audio clips across ALL unlimited A1, A2, A3... lanes simultaneously
-    const audioClips = clips.filter((c) => c.track === 'audio' && !c.muted);
-    const now = ctx.currentTime;
+    const prepared: Array<{
+      clip: TimelineClip;
+      playBuffer: AudioBuffer;
+      usedOfflineIsolation: boolean;
+    }> = [];
 
     for (const clip of audioClips) {
-      const clipEnd = clip.start + clip.duration;
-      if (clipEnd <= fromTime) continue;
-
       const rawBuffer = await this.getBufferForClip(clip);
       if (!rawBuffer) continue;
 
@@ -1792,7 +1790,6 @@ class StudioAudioEngine {
       let playBuffer = rawBuffer;
       let usedOfflineIsolation = false;
 
-      // Apply true sample-accurate speaker-only voice isolation when denoise is ON
       if (fx?.denoise) {
         const strength = Math.round(fx.denoiseStrength ?? 82);
         const isoKey = `${clip.src || clip.synthPresetId || clip.id}|iso:${strength}`;
@@ -1809,18 +1806,40 @@ class StudioAudioEngine {
         usedOfflineIsolation = true;
       }
 
+      prepared.push({ clip, playBuffer, usedOfflineIsolation });
+    }
+
+    return prepared;
+  }
+
+  public schedulePreparedTimelineAudio(
+    prepared: Array<{ clip: TimelineClip; playBuffer: AudioBuffer; usedOfflineIsolation: boolean }>,
+    fromTime: number,
+    destinationNode?: AudioNode
+  ): void {
+    this.stopTimelineAudio();
+    if (prepared.length === 0) return;
+
+    const ctx = this.ensureContext();
+    const dest = destinationNode || this.masterGain || ctx.destination;
+    // Capture shared AudioContext anchor synchronously with zero async delay
+    const now = ctx.currentTime;
+
+    for (const { clip, playBuffer, usedOfflineIsolation } of prepared) {
+      const fx = clip.audioFx;
       const source = ctx.createBufferSource();
       source.buffer = playBuffer;
 
+      const clipSpeed = Math.max(0.25, Math.min(4, clip.speed || 1));
       const pitchMult = this.getPitchMultiplier(fx?.voiceEffect);
-      source.playbackRate.value = Math.max(0.25, Math.min(4, (clip.speed || 1) * pitchMult));
+      source.playbackRate.value = Math.max(0.25, Math.min(4, clipSpeed * pitchMult));
 
       const gain = ctx.createGain();
       const targetVol = Math.max(0, Math.min(2, clip.volume));
 
       const delay = Math.max(0, clip.start - fromTime);
       const offsetInClip = Math.max(0, fromTime - clip.start);
-      const mediaOffset = ((clip.trimStart || 0) + offsetInClip * clip.speed) % Math.max(0.1, playBuffer.duration);
+      const mediaOffset = ((clip.trimStart || 0) + offsetInClip * clipSpeed) % Math.max(0.1, playBuffer.duration);
       const remainingDuration = Math.max(0.05, clip.duration - offsetInClip);
 
       const startAt = now + delay;
@@ -1857,6 +1876,17 @@ class StudioAudioEngine {
         cleanups.forEach((fn) => fn());
       }
     }
+  }
+
+  public async startTimelineAudio(
+    clips: TimelineClip[],
+    tracks: TrackSettings,
+    fromTime: number,
+    destinationNode?: AudioNode
+  ): Promise<void> {
+    this.stopTimelineAudio();
+    const prepared = await this.prepareTimelineAudio(clips, tracks, fromTime);
+    this.schedulePreparedTimelineAudio(prepared, fromTime, destinationNode);
   }
 
   /**
