@@ -1,9 +1,9 @@
 {
-  "latest_version_code": 32,
-  "latest_version_name": "v2.6.22",
+  "latest_version_code": 33,
+  "latest_version_name": "v2.6.23",
   "web_version": 0,
-  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.22/dist-web.zip",
-  "web_bundle_size": 423973,
-  "changelog": "تحديث كامل لـ FoxCut (v2.6.22): 01",
-  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.22/FoxCut-RED-FOX-signed.apk"
+  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.23/dist-web.zip",
+  "web_bundle_size": 429021,
+  "changelog": "تحديث كامل لـ FoxCut (v2.6.23): feat: add offline Arabic font loader and native export manifest support",
+  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.23/FoxCut-RED-FOX-signed.apk"
 }
