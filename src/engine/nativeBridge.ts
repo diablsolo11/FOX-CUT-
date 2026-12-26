@@ -56,6 +56,39 @@ interface AndroidMediaSaverBridge {
   finishSave?: (sessionId: string) => string;
   abortSave?: (sessionId: string) => void;
   saveExportManifest?: (manifestJson: string) => boolean;
+  getExportCapabilities?: () => string;
+  checkExportStorage?: (estimatedBytes: number) => string;
+  getLastSaveError?: () => string;
+}
+
+export interface ExportDeviceCapabilities {
+  tier: 'low' | 'mid' | 'high';
+  totalRamMb: number;
+  availRamMb: number;
+  lowMemory: boolean;
+  freeStorageMb: number;
+  hasEnoughStorage: boolean;
+  encoderName: string;
+  isHardwareEncoder: boolean;
+  maxSupportedWidth: number;
+  maxSupportedHeight: number;
+  widthAlignment: number;
+  heightAlignment: number;
+  recommendedResolution: '720p' | '1080p';
+  maxResolution: '720p' | '1080p' | '2k';
+  recommendedFps: 30 | 60;
+  maxFps: 30 | 60;
+  supports60Fps: boolean;
+  recommendedBitrate: number;
+  maxOverlayCacheCount: number;
+  source: 'android-native' | 'web-heuristic';
+}
+
+export interface ExportStorageCheck {
+  ok: boolean;
+  freeStorageMb: number;
+  requiredMb: number;
+  message: string;
 }
 
 interface AndroidAppControlBridge {
@@ -139,6 +172,142 @@ export function saveNativeExportManifest(manifestJson: string): boolean {
     // Optional additive method may not exist on older APK builds
   }
   return false;
+}
+
+/**
+ * Profiles Android device RAM, hardware H.264 encoder capabilities (MediaCodecList + VideoCapabilities),
+ * and free storage (StatFs) via MediaSaverBridge, falling back to safe web heuristics in browsers.
+ */
+export function getNativeExportCapabilities(): ExportDeviceCapabilities {
+  try {
+    const mediaSaver = getAndroidMediaSaver();
+    if (mediaSaver?.getExportCapabilities) {
+      const raw = mediaSaver.getExportCapabilities();
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ExportDeviceCapabilities>;
+        const tier: 'low' | 'mid' | 'high' =
+          parsed.tier === 'high' || parsed.tier === 'low' || parsed.tier === 'mid'
+            ? parsed.tier
+            : 'mid';
+        const supports60 = Boolean(parsed.supports60Fps) && tier === 'high';
+        return {
+          tier,
+          totalRamMb: Number(parsed.totalRamMb) || 4096,
+          availRamMb: Number(parsed.availRamMb) || 1024,
+          lowMemory: Boolean(parsed.lowMemory),
+          freeStorageMb: Number(parsed.freeStorageMb) || 0,
+          hasEnoughStorage: parsed.hasEnoughStorage !== false,
+          encoderName: String(parsed.encoderName || ''),
+          isHardwareEncoder: Boolean(parsed.isHardwareEncoder),
+          maxSupportedWidth: Number(parsed.maxSupportedWidth) || 1920,
+          maxSupportedHeight: Number(parsed.maxSupportedHeight) || 1920,
+          widthAlignment: Math.max(2, Math.min(16, Number(parsed.widthAlignment) || 2)),
+          heightAlignment: Math.max(2, Math.min(16, Number(parsed.heightAlignment) || 2)),
+          recommendedResolution: tier === 'high' && parsed.recommendedResolution === '1080p' ? '1080p' : '720p',
+          maxResolution: tier === 'high' ? '1080p' : '720p',
+          recommendedFps: 30,
+          maxFps: supports60 ? 60 : 30,
+          supports60Fps: supports60,
+          recommendedBitrate:
+            Number(parsed.recommendedBitrate) || (tier === 'high' ? 8_500_000 : 4_500_000),
+          maxOverlayCacheCount:
+            Number(parsed.maxOverlayCacheCount) || (tier === 'high' ? 48 : tier === 'mid' ? 24 : 16),
+          source: 'android-native',
+        };
+      }
+    }
+  } catch {
+    // Older APK or browser environment — use clean heuristic below
+  }
+
+  const native = isNativeAndroidApp();
+  const deviceMemGb =
+    typeof navigator !== 'undefined' && typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === 'number'
+      ? Number((navigator as Navigator & { deviceMemory?: number }).deviceMemory)
+      : native
+      ? 4
+      : 8;
+  const totalRamMb = Math.round(deviceMemGb * 1024);
+  const tier: 'low' | 'mid' | 'high' = native
+    ? deviceMemGb >= 6
+      ? 'high'
+      : deviceMemGb >= 4
+      ? 'mid'
+      : 'low'
+    : 'high';
+
+  return {
+    tier,
+    totalRamMb,
+    availRamMb: Math.round(totalRamMb * 0.35),
+    lowMemory: deviceMemGb <= 2,
+    freeStorageMb: 2048,
+    hasEnoughStorage: true,
+    encoderName: '',
+    isHardwareEncoder: !native,
+    maxSupportedWidth: native ? (tier === 'high' ? 1920 : 1280) : 2560,
+    maxSupportedHeight: native ? (tier === 'high' ? 1920 : 1280) : 2560,
+    widthAlignment: 2,
+    heightAlignment: 2,
+    recommendedResolution: tier === 'high' ? '1080p' : '720p',
+    maxResolution: native ? (tier === 'high' ? '1080p' : '720p') : '2k',
+    recommendedFps: 30,
+    maxFps: tier === 'high' ? 60 : 30,
+    supports60Fps: tier === 'high',
+    recommendedBitrate: tier === 'high' ? 8_500_000 : 4_500_000,
+    maxOverlayCacheCount: tier === 'high' ? 48 : tier === 'mid' ? 24 : 16,
+    source: 'web-heuristic',
+  };
+}
+
+/**
+ * Preflights free storage before starting an export (uses Android StatFs natively,
+ * or StorageManager.estimate() on supported browsers).
+ */
+export async function checkNativeExportStorage(estimatedBytes: number): Promise<ExportStorageCheck> {
+  const safeEst = Math.max(0, Math.round(estimatedBytes));
+  try {
+    const mediaSaver = getAndroidMediaSaver();
+    if (mediaSaver?.checkExportStorage) {
+      const raw = mediaSaver.checkExportStorage(safeEst);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<ExportStorageCheck>;
+        return {
+          ok: parsed.ok !== false,
+          freeStorageMb: Number(parsed.freeStorageMb) || 0,
+          requiredMb: Number(parsed.requiredMb) || 0,
+          message: String(parsed.message || ''),
+        };
+      }
+    }
+  } catch {
+    // Fall through to browser storage estimate
+  }
+
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      if (typeof est.quota === 'number' && typeof est.usage === 'number') {
+        const avail = Math.max(0, est.quota - est.usage);
+        const required = Math.max(64 * 1024 * 1024, safeEst * 2);
+        const freeMb = Math.floor(avail / (1024 * 1024));
+        const reqMb = Math.ceil(required / (1024 * 1024));
+        if (avail < required) {
+          return {
+            ok: false,
+            freeStorageMb: freeMb,
+            requiredMb: reqMb,
+            message: `Not enough free storage (${freeMb} MB free, need at least ${reqMb} MB).`,
+          };
+        }
+        return { ok: true, freeStorageMb: freeMb, requiredMb: reqMb, message: '' };
+      }
+    }
+  } catch {
+    // Storage estimate unavailable
+  }
+
+  return { ok: true, freeStorageMb: 0, requiredMb: 0, message: '' };
 }
 
 export async function requestPhoneMediaPermissions(force = false): Promise<boolean> {
@@ -421,13 +590,20 @@ export async function saveVideoToPhone(
           };
         }
       }
-    } catch {
+      const nativeErr = mediaSaver.getLastSaveError?.() || '';
+      if (nativeErr.startsWith('LOW_STORAGE:')) {
+        throw new Error(nativeErr.replace(/^LOW_STORAGE:\s*/, ''));
+      }
+    } catch (err) {
       if (sessionId) {
         try {
           mediaSaver.abortSave?.(sessionId);
         } catch {
           // ignore
         }
+      }
+      if (err instanceof Error && /not enough free/i.test(err.message)) {
+        throw err;
       }
       // Fall through cleanly to Capacitor Filesystem
     }

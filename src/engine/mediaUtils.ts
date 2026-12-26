@@ -3,27 +3,33 @@ import { registerLiveMediaUrl, saveMediaRecordToVault } from './mediaStorage';
 
 export function getCanvasDimensions(
   aspectRatio: AspectRatio,
-  quality: 'preview' | '720p' | '1080p' | '2k' = 'preview'
+  quality: 'preview' | '720p' | '1080p' | '2k' = 'preview',
+  widthAlignment = 2,
+  heightAlignment = 2
 ): { width: number; height: number } {
   const scale =
     quality === '2k' ? 1.3333 : quality === '1080p' ? 1 : quality === '720p' ? 0.6667 : 0.5;
-  const even = (n: number) => Math.max(2, Math.round(n / 2) * 2);
+  const align = (n: number, stepRaw: number) => {
+    const safeStep = Math.max(2, Math.min(16, stepRaw % 2 === 0 ? stepRaw : stepRaw * 2));
+    const rounded = Math.max(16, Math.round(n / safeStep) * safeStep);
+    return rounded - (rounded % 2);
+  };
 
   switch (aspectRatio) {
     case '16:9':
-      return { width: even(1920 * scale), height: even(1080 * scale) };
+      return { width: align(1920 * scale, widthAlignment), height: align(1080 * scale, heightAlignment) };
     case '9:16':
-      return { width: even(1080 * scale), height: even(1920 * scale) };
+      return { width: align(1080 * scale, widthAlignment), height: align(1920 * scale, heightAlignment) };
     case '1:1':
-      return { width: even(1080 * scale), height: even(1080 * scale) };
+      return { width: align(1080 * scale, widthAlignment), height: align(1080 * scale, heightAlignment) };
     case '4:5':
-      return { width: even(1080 * scale), height: even(1350 * scale) };
+      return { width: align(1080 * scale, widthAlignment), height: align(1350 * scale, heightAlignment) };
     case '4:3':
-      return { width: even(1440 * scale), height: even(1080 * scale) };
+      return { width: align(1440 * scale, widthAlignment), height: align(1080 * scale, heightAlignment) };
     case '3:4':
-      return { width: even(1080 * scale), height: even(1440 * scale) };
+      return { width: align(1080 * scale, widthAlignment), height: align(1440 * scale, heightAlignment) };
     case '21:9':
-      return { width: even(2100 * scale), height: even(900 * scale) };
+      return { width: align(2100 * scale, widthAlignment), height: align(900 * scale, heightAlignment) };
   }
 }
 

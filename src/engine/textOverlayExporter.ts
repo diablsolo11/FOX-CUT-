@@ -25,14 +25,15 @@ export interface ExportOverlayBundle {
 function renderStaticTextOverlayCanvas(
   clip: TimelineClip,
   width: number,
-  height: number
+  height: number,
+  targetCanvas?: HTMLCanvasElement
 ): HTMLCanvasElement | null {
   if (clip.kind !== 'text' || !clip.text || !clip.text.content.trim()) {
     return null;
   }
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const canvas = targetCanvas || document.createElement('canvas');
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) return null;
 
@@ -89,6 +90,12 @@ export async function renderTextOverlayToPng(
   };
 }
 
+export interface PrepareOverlayOptions {
+  maxCachedOverlays?: number;
+  widthAlignment?: number;
+  heightAlignment?: number;
+}
+
 /**
  * Builds the full export configuration manifest AND keeps pre-rendered transparent
  * overlay canvases cached in memory once before the export frame loop so the exporter
@@ -97,10 +104,16 @@ export async function renderTextOverlayToPng(
 export async function prepareExportTextOverlays(
   project: EditorProject,
   resolution: '720p' | '1080p' | '2k' = '1080p',
-  targetFps: 30 | 60 = project.fps
+  targetFps: 30 | 60 = project.fps,
+  options?: PrepareOverlayOptions
 ): Promise<ExportOverlayBundle> {
   await ensureOfflineArabicFontsLoaded();
-  const { width, height } = getCanvasDimensions(project.aspectRatio, resolution);
+  const { width, height } = getCanvasDimensions(
+    project.aspectRatio,
+    resolution,
+    options?.widthAlignment ?? 2,
+    options?.heightAlignment ?? 2
+  );
   const totalDuration = getProjectDuration(project.clips);
 
   const textClips = project.clips.filter(
@@ -114,12 +127,26 @@ export async function prepareExportTextOverlays(
   const overlays: ExportOverlayAsset[] = [];
   const bitmapCache = new Map<string, HTMLCanvasElement>();
 
-  // Cap cached transparent canvases on mobile to keep GPU RAM comfortable
-  const MAX_CACHED_OVERLAYS = 48;
+  // Adapt cached transparent canvas budget to device RAM tier to prevent GPU OOM
+  const maxCachedOverlays = Math.max(8, Math.min(48, options?.maxCachedOverlays ?? 48));
+  let reusableScratch: HTMLCanvasElement | null = null;
 
   for (const clip of textClips) {
     try {
-      const canvas = renderStaticTextOverlayCanvas(clip, width, height);
+      const anim = clip.text?.animation || 'none';
+      const shouldCache =
+        anim !== 'typewriter' && anim !== 'glitch' && bitmapCache.size < maxCachedOverlays;
+
+      if (!shouldCache && !reusableScratch) {
+        reusableScratch = document.createElement('canvas');
+      }
+
+      const canvas = renderStaticTextOverlayCanvas(
+        clip,
+        width,
+        height,
+        shouldCache ? undefined : reusableScratch || undefined
+      );
       if (!canvas) continue;
 
       const pngDataUrl = canvas.toDataURL('image/png');
@@ -134,18 +161,18 @@ export async function prepareExportTextOverlays(
         pngDataUrl,
       });
 
-      const anim = clip.text?.animation || 'none';
-      const canUseCachedBitmap = anim !== 'typewriter' && anim !== 'glitch';
-
-      if (canUseCachedBitmap && bitmapCache.size < MAX_CACHED_OVERLAYS) {
+      if (shouldCache) {
         bitmapCache.set(clip.id, canvas);
-      } else {
-        canvas.width = 1;
-        canvas.height = 1;
       }
     } catch {
       // Skip failing overlay cleanly rather than blocking export
     }
+  }
+
+  if (reusableScratch) {
+    reusableScratch.width = 1;
+    reusableScratch.height = 1;
+    reusableScratch = null;
   }
 
   const clips: ClipExportConfig[] = project.clips.map((c) => {

@@ -4,7 +4,9 @@ import { audioEngine } from '../engine/audioSynth';
 import { MediaCache, renderFrameToCanvas } from '../engine/canvasRenderer';
 import { formatTimecode, getCanvasDimensions } from '../engine/mediaUtils';
 import {
-  isNativeAndroidApp,
+  checkNativeExportStorage,
+  ExportDeviceCapabilities,
+  getNativeExportCapabilities,
   saveNativeExportManifest,
   saveVideoToPhone,
   setScreenKeepAwake,
@@ -57,12 +59,14 @@ export function ExportModal({
   mediaCache,
   onClose,
 }: ExportModalProps) {
-  const [fileName, setFileName] = useState(project.name || 'redfox-video');
-  // Default to fast 720p on mobile Android for ultra-smooth zero-lag export (user can pick 1080p/2K anytime)
-  const [resolution, setResolution] = useState<'720p' | '1080p' | '2k'>(() =>
-    isNativeAndroidApp() ? '720p' : '1080p'
+  const [capabilities, setCapabilities] = useState<ExportDeviceCapabilities>(() =>
+    getNativeExportCapabilities()
   );
-  const [fps, setFps] = useState<30 | 60>(30);
+  const [fileName, setFileName] = useState(project.name || 'redfox-video');
+  const [resolution, setResolution] = useState<'720p' | '1080p' | '2k'>(() =>
+    getNativeExportCapabilities().recommendedResolution
+  );
+  const [fps, setFps] = useState<30 | 60>(() => getNativeExportCapabilities().recommendedFps);
   const [status, setStatus] = useState<'idle' | 'rendering' | 'saving' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
   const [saveProgress, setSaveProgress] = useState(0);
@@ -78,8 +82,13 @@ export function ExportModal({
 
   useEffect(() => {
     if (open) {
+      const caps = getNativeExportCapabilities();
+      setCapabilities(caps);
       setFileName(project.name || 'redfox-video');
-      setFps(isNativeAndroidApp() ? 30 : project.fps);
+      setResolution(caps.recommendedResolution);
+      const preferredFps: 30 | 60 =
+        caps.supports60Fps && project.fps === 60 ? 60 : caps.recommendedFps;
+      setFps(preferredFps);
       setStatus('idle');
       setProgress(0);
       setSaveProgress(0);
@@ -108,7 +117,33 @@ export function ExportModal({
 
   if (!open) return null;
 
-  const dims = getCanvasDimensions(project.aspectRatio, resolution);
+  const allowedResolutions: Array<'720p' | '1080p' | '2k'> =
+    capabilities.maxResolution === '2k'
+      ? ['720p', '1080p', '2k']
+      : capabilities.maxResolution === '1080p'
+      ? ['720p', '1080p']
+      : ['720p'];
+  const effectiveResolution: '720p' | '1080p' | '2k' = allowedResolutions.includes(resolution)
+    ? resolution
+    : capabilities.recommendedResolution;
+  const effectiveFps: 30 | 60 =
+    fps === 60 && capabilities.supports60Fps ? 60 : 30;
+  const dims = getCanvasDimensions(
+    project.aspectRatio,
+    effectiveResolution,
+    capabilities.widthAlignment,
+    capabilities.heightAlignment
+  );
+  const adaptiveBitrate =
+    effectiveResolution === '2k'
+      ? 12_000_000
+      : effectiveResolution === '1080p'
+      ? effectiveFps === 60
+        ? 11_500_000
+        : 8_500_000
+      : capabilities.tier === 'low'
+      ? 4_000_000
+      : 4_500_000;
 
   const handleSaveExportedBlob = async (blob: Blob, ext: 'webm' | 'mp4', durationMs: number) => {
     setSaveProgress(2);
@@ -146,6 +181,16 @@ export function ExportModal({
     let silentClockGain: GainNode | null = null;
 
     try {
+      // Preflight free storage (StatFs on Android / StorageManager on web) before rendering
+      const estimatedBytes = Math.round(((adaptiveBitrate + 128_000) / 8) * Math.max(1, totalDuration));
+      const storageCheck = await checkNativeExportStorage(estimatedBytes);
+      if (!storageCheck.ok) {
+        throw new Error(
+          storageCheck.message ||
+            'Not enough free storage on device to export this video. Free up space and try again.'
+        );
+      }
+
       exportCanvas = document.createElement('canvas');
       exportCanvas.width = dims.width;
       exportCanvas.height = dims.height;
@@ -159,7 +204,11 @@ export function ExportModal({
 
       // Pre-render & cache transparent Arabic/RTL text overlays ONCE before the frame loop
       try {
-        overlayBundle = await prepareExportTextOverlays(project, resolution, fps);
+        overlayBundle = await prepareExportTextOverlays(project, effectiveResolution, effectiveFps, {
+          maxCachedOverlays: capabilities.maxOverlayCacheCount,
+          widthAlignment: capabilities.widthAlignment,
+          heightAlignment: capabilities.heightAlignment,
+        });
         saveNativeExportManifest(JSON.stringify(overlayBundle.manifest));
       } catch {
         overlayBundle = null;
@@ -233,7 +282,7 @@ export function ExportModal({
         canvasStream = probeStream;
       } else {
         probeStream.getTracks().forEach((tr) => tr.stop());
-        canvasStream = exportCanvas.captureStream(fps);
+        canvasStream = exportCanvas.captureStream(effectiveFps);
       }
       const captureVideoTrack = canvasStream.getVideoTracks()[0] as
         | (MediaStreamTrack & { requestFrame?: () => void })
@@ -273,13 +322,8 @@ export function ExportModal({
       const { mimeType: supportedMime, ext } = pickHardwareEncoderMime();
       setDownloadExt(ext);
 
-      // Balanced mobile hardware bitrates: 4 Mbps (720p), 7 Mbps (1080p), 9.5 Mbps (2K)
-      const bitrate =
-        resolution === '2k'
-          ? 9_500_000
-          : resolution === '1080p'
-          ? 7_000_000
-          : 4_000_000;
+      // Adaptive mobile bitrate from device capability profile (4-5 Mbps 720p, 8.5-11.5 Mbps 1080p)
+      const bitrate = adaptiveBitrate;
 
       const recorder = new MediaRecorder(
         combinedStream,
@@ -334,7 +378,7 @@ export function ExportModal({
       audioEngine.schedulePreparedTimelineAudio(preparedTimelineAudio, 0, audioDest);
 
       const startWall = performance.now();
-      const totalExpectedFrames = Math.max(1, Math.round(totalDuration * fps));
+      const totalExpectedFrames = Math.max(1, Math.round(totalDuration * effectiveFps));
       let lastRenderedFrameIdx = 0;
       let lastProgressPct = -1;
 
@@ -345,7 +389,7 @@ export function ExportModal({
             return;
           }
           const elapsed = Math.max(0, (now - startWall) / 1000);
-          const targetFrameIdx = Math.min(totalExpectedFrames, Math.floor(elapsed * fps));
+          const targetFrameIdx = Math.min(totalExpectedFrames, Math.floor(elapsed * effectiveFps));
           const isFinalFrame = elapsed >= totalDuration;
 
           if (targetFrameIdx > lastRenderedFrameIdx || isFinalFrame) {
@@ -353,7 +397,7 @@ export function ExportModal({
             // Align logical timestamp cleanly to constant target frame grid (e.g. n / 30s)
             const frameTime = isFinalFrame
               ? totalDuration
-              : Math.min(totalDuration, targetFrameIdx / fps);
+              : Math.min(totalDuration, targetFrameIdx / effectiveFps);
 
             // Track active video sources so split clips sharing the same src NEVER pause each other
             const activeSrcs = new Set<string>();
@@ -603,20 +647,26 @@ export function ExportModal({
                     {t(lang, 'resolution')}
                   </label>
                   <div className="grid grid-cols-3 gap-1.5" dir="ltr">
-                    {(['720p', '1080p', '2k'] as const).map((res) => (
-                      <button
-                        key={res}
-                        type="button"
-                        onClick={() => setResolution(res)}
-                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer uppercase ${
-                          resolution === res
-                            ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
-                            : 'bg-[#100e13] border-white/10 text-neutral-300'
-                        }`}
-                      >
-                        {res}
-                      </button>
-                    ))}
+                    {(['720p', '1080p', '2k'] as const).map((res) => {
+                      const supported = allowedResolutions.includes(res);
+                      return (
+                        <button
+                          key={res}
+                          type="button"
+                          disabled={!supported}
+                          onClick={() => supported && setResolution(res)}
+                          className={`py-2 rounded-md border text-xs font-mono-tabular uppercase ${
+                            effectiveResolution === res
+                              ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold cursor-pointer'
+                              : supported
+                              ? 'bg-[#100e13] border-white/10 text-neutral-300 cursor-pointer'
+                              : 'bg-[#100e13]/40 border-white/5 text-neutral-600 cursor-not-allowed'
+                          }`}
+                        >
+                          {res}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -625,26 +675,32 @@ export function ExportModal({
                     {t(lang, 'exportFps')}
                   </label>
                   <div className="grid grid-cols-2 gap-1.5" dir="ltr">
-                    {([30, 60] as const).map((f) => (
-                      <button
-                        key={f}
-                        type="button"
-                        onClick={() => setFps(f)}
-                        className={`py-2 rounded-md border text-xs font-mono-tabular cursor-pointer ${
-                          fps === f
-                            ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
-                            : 'bg-[#100e13] border-white/10 text-neutral-300'
-                        }`}
-                      >
-                        {f} FPS
-                      </button>
-                    ))}
+                    {([30, 60] as const).map((f) => {
+                      const supported = f === 30 || capabilities.supports60Fps;
+                      return (
+                        <button
+                          key={f}
+                          type="button"
+                          disabled={!supported}
+                          onClick={() => supported && setFps(f)}
+                          className={`py-2 rounded-md border text-xs font-mono-tabular ${
+                            effectiveFps === f
+                              ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold cursor-pointer'
+                              : supported
+                              ? 'bg-[#100e13] border-white/10 text-neutral-300 cursor-pointer'
+                              : 'bg-[#100e13]/40 border-white/5 text-neutral-600 cursor-not-allowed'
+                          }`}
+                        >
+                          {f} FPS
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
 
               <div className="flex items-center justify-between text-xs text-neutral-400 border-t border-white/[0.07] pt-3 font-mono-tabular" dir="ltr">
-                <span>{dims.width} × {dims.height}</span>
+                <span>{dims.width} × {dims.height} · {(adaptiveBitrate / 1_000_000).toFixed(1)} Mbps</span>
                 <span>{project.aspectRatio} · {formatTimecode(totalDuration)}</span>
               </div>
             </>
