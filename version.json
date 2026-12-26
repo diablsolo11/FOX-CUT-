@@ -1,9 +1,9 @@
 {
-  "latest_version_code": 35,
-  "latest_version_name": "v2.6.25",
+  "latest_version_code": 36,
+  "latest_version_name": "v2.6.26",
   "web_version": 0,
-  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.25/dist-web.zip",
-  "web_bundle_size": 429945,
-  "changelog": "تحديث كامل لـ FoxCut (v2.6.25): fix(export): pre-warm video frames and refactor audio preparation",
-  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.25/FoxCut-RED-FOX-signed.apk"
+  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.26/dist-web.zip",
+  "web_bundle_size": 431284,
+  "changelog": "تحديث كامل لـ FoxCut (v2.6.26): feat(native): enhance Android export capabilities and hardware profiling",
+  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.26/FoxCut-RED-FOX-signed.apk"
 }
