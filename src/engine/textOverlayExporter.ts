@@ -10,6 +10,49 @@ import { ensureOfflineArabicFontsLoaded } from './arabicFonts';
 import { drawTextOverlay } from './canvasRenderer';
 import { getCanvasDimensions, getProjectDuration } from './mediaUtils';
 
+export interface ExportOverlayBundle {
+  manifest: ProjectExportConfig;
+  /** Pre-rendered transparent overlay canvases keyed by clipId for zero-allocation export blitting. */
+  bitmapCache: Map<string, HTMLCanvasElement>;
+  /** Releases GPU backing memory for all cached overlay canvases. */
+  dispose: () => void;
+}
+
+/**
+ * Renders a single text overlay clip into an offscreen transparent canvas at full opacity
+ * (static neutral state so entrance/exit animations can be applied cheaply via alpha/transform).
+ */
+function renderStaticTextOverlayCanvas(
+  clip: TimelineClip,
+  width: number,
+  height: number
+): HTMLCanvasElement | null {
+  if (clip.kind !== 'text' || !clip.text || !clip.text.content.trim()) {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: true });
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, width, height);
+
+  // Sample midpoint of clip with neutral animation so entrance/exit fades don't dim the cached PNG
+  const staticSampleTime = clip.start + clip.duration * 0.5;
+  const neutralClip: TimelineClip = {
+    ...clip,
+    opacity: 1,
+    text: {
+      ...clip.text,
+      animation: 'none',
+    },
+  };
+
+  drawTextOverlay(ctx, neutralClip, staticSampleTime, width, height, false);
+  return canvas;
+}
+
 /**
  * Renders a single text overlay clip onto an offscreen transparent HTML5 Canvas
  * at the exact target export aspect ratio & resolution so native Android MediaMuxer
@@ -27,25 +70,10 @@ export async function renderTextOverlayToPng(
   await ensureOfflineArabicFontsLoaded();
 
   const { width, height } = getCanvasDimensions(aspectRatio, resolution);
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: true });
-  if (!ctx) return null;
-
-  ctx.clearRect(0, 0, width, height);
-
-  // Sample midpoint of clip so entrance/exit fades don't clip the static PNG overlay
-  const staticSampleTime = clip.start + clip.duration * 0.5;
-  const neutralClip: TimelineClip =
-    clip.text.animation === 'typewriter'
-      ? { ...clip, text: { ...clip.text, animation: 'none' } }
-      : clip;
-
-  drawTextOverlay(ctx, neutralClip, staticSampleTime, width, height, false);
+  const canvas = renderStaticTextOverlayCanvas(clip, width, height);
+  if (!canvas) return null;
 
   const pngDataUrl = canvas.toDataURL('image/png');
-  // Release GPU backing store promptly on mobile devices
   canvas.width = 1;
   canvas.height = 1;
 
@@ -62,13 +90,15 @@ export async function renderTextOverlayToPng(
 }
 
 /**
- * Builds the full export configuration manifest (per-clip speed/volume/fade/mute
- * + transparent PNG assets for all active text overlays) for native MediaMuxer parity.
+ * Builds the full export configuration manifest AND keeps pre-rendered transparent
+ * overlay canvases cached in memory once before the export frame loop so the exporter
+ * never re-shapes Arabic text, re-computes shadowBlur, or re-decodes PNGs per frame.
  */
-export async function exportActiveTextOverlaysManifest(
+export async function prepareExportTextOverlays(
   project: EditorProject,
-  resolution: '720p' | '1080p' | '2k' = '1080p'
-): Promise<ProjectExportConfig> {
+  resolution: '720p' | '1080p' | '2k' = '1080p',
+  targetFps: 30 | 60 = project.fps
+): Promise<ExportOverlayBundle> {
   await ensureOfflineArabicFontsLoaded();
   const { width, height } = getCanvasDimensions(project.aspectRatio, resolution);
   const totalDuration = getProjectDuration(project.clips);
@@ -82,10 +112,37 @@ export async function exportActiveTextOverlaysManifest(
   );
 
   const overlays: ExportOverlayAsset[] = [];
+  const bitmapCache = new Map<string, HTMLCanvasElement>();
+
+  // Cap cached transparent canvases on mobile to keep GPU RAM comfortable
+  const MAX_CACHED_OVERLAYS = 48;
+
   for (const clip of textClips) {
     try {
-      const asset = await renderTextOverlayToPng(clip, project.aspectRatio, resolution);
-      if (asset) overlays.push(asset);
+      const canvas = renderStaticTextOverlayCanvas(clip, width, height);
+      if (!canvas) continue;
+
+      const pngDataUrl = canvas.toDataURL('image/png');
+      overlays.push({
+        clipId: clip.id,
+        startTime: Number(clip.start.toFixed(3)),
+        endTime: Number((clip.start + clip.duration).toFixed(3)),
+        width,
+        height,
+        x: clip.x,
+        y: clip.y,
+        pngDataUrl,
+      });
+
+      const anim = clip.text?.animation || 'none';
+      const canUseCachedBitmap = anim !== 'typewriter' && anim !== 'glitch';
+
+      if (canUseCachedBitmap && bitmapCache.size < MAX_CACHED_OVERLAYS) {
+        bitmapCache.set(clip.id, canvas);
+      } else {
+        canvas.width = 1;
+        canvas.height = 1;
+      }
     } catch {
       // Skip failing overlay cleanly rather than blocking export
     }
@@ -108,13 +165,36 @@ export async function exportActiveTextOverlaysManifest(
     };
   });
 
-  return {
+  const manifest: ProjectExportConfig = {
     aspectRatio: project.aspectRatio,
     width,
     height,
-    fps: project.fps,
+    fps: targetFps,
     duration: Number(totalDuration.toFixed(3)),
     clips,
     textOverlays: overlays,
   };
+
+  const dispose = () => {
+    bitmapCache.forEach((canvas) => {
+      canvas.width = 1;
+      canvas.height = 1;
+    });
+    bitmapCache.clear();
+  };
+
+  return { manifest, bitmapCache, dispose };
+}
+
+/**
+ * Builds only the serializable ProjectExportConfig manifest (disposing temporary canvases).
+ */
+export async function exportActiveTextOverlaysManifest(
+  project: EditorProject,
+  resolution: '720p' | '1080p' | '2k' = '1080p',
+  targetFps: 30 | 60 = project.fps
+): Promise<ProjectExportConfig> {
+  const bundle = await prepareExportTextOverlays(project, resolution, targetFps);
+  bundle.dispose();
+  return bundle.manifest;
 }

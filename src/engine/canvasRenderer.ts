@@ -13,6 +13,8 @@ export interface RenderOptions {
   isExporting?: boolean;
   snapGuideX?: boolean;
   snapGuideY?: boolean;
+  /** Pre-rendered transparent text overlay bitmaps keyed by clipId for fast zero-allocation export blitting. */
+  cachedTextOverlays?: Map<string, HTMLCanvasElement | HTMLImageElement>;
 }
 
 function easeOutCubic(t: number): number {
@@ -1293,6 +1295,80 @@ export function drawTextOverlay(
   ctx.restore();
 }
 
+function drawCachedTextOverlay(
+  ctx: CanvasRenderingContext2D,
+  clip: TimelineClip,
+  bitmap: HTMLCanvasElement | HTMLImageElement,
+  time: number,
+  width: number,
+  height: number
+) {
+  const tp = clip.text;
+  if (!tp) return;
+
+  const isAutoCaption = clip.id.startsWith('cap-');
+  const localTime = Math.max(0, time - clip.start);
+  const animDur = isAutoCaption
+    ? Math.min(0.08, clip.duration * 0.2)
+    : Math.min(0.45, clip.duration * 0.35);
+  const animP = animDur > 0 ? Math.min(1, localTime / animDur) : 1;
+
+  let alpha = clip.opacity;
+  let animScale = 1;
+  let animOffsetY = 0;
+
+  if (isAutoCaption) {
+    const p = easeOutCubic(animP);
+    alpha *= 0.72 + 0.28 * p;
+    if (tp.animation === 'pop') {
+      animScale = 0.92 + 0.08 * p;
+    } else if (tp.animation === 'slide-up') {
+      animOffsetY = (1 - p) * (height * 0.015);
+    }
+  } else if (tp.animation === 'fade') {
+    alpha *= easeOutCubic(animP);
+  } else if (tp.animation === 'pop') {
+    const p = easeOutCubic(animP);
+    alpha *= p;
+    animScale = 0.72 + 0.28 * (p < 0.8 ? p * 1.15 : 1.0 - (p - 0.8) * 0.4);
+  } else if (tp.animation === 'bounce') {
+    const p = easeOutBounce(animP);
+    alpha *= Math.min(1, animP * 2);
+    animScale = 0.45 + 0.55 * p;
+  } else if (tp.animation === 'slide-up') {
+    const p = easeOutCubic(animP);
+    alpha *= p;
+    animOffsetY = (1 - p) * (height * 0.055);
+  } else if (tp.animation === 'slide-down') {
+    const p = easeOutCubic(animP);
+    alpha *= p;
+    animOffsetY = -(1 - p) * (height * 0.055);
+  } else if (tp.animation === 'pulse') {
+    alpha *= easeOutCubic(animP);
+    animScale = 1 + Math.sin(localTime * 5.2) * 0.045;
+  }
+
+  const remaining = clip.start + clip.duration - time;
+  const exitFadeSec = isAutoCaption ? 0.05 : 0.22;
+  if (remaining < exitFadeSec && clip.duration > exitFadeSec * 2.5) {
+    alpha *= Math.max(0, remaining / exitFadeSec);
+  }
+
+  if (alpha <= 0.005) return;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  if (Math.abs(animScale - 1) > 0.001 || Math.abs(animOffsetY) > 0.2) {
+    const pivotX = clip.x * width;
+    const pivotY = clip.y * height;
+    ctx.translate(pivotX, pivotY + animOffsetY);
+    ctx.scale(animScale, animScale);
+    ctx.translate(-pivotX, -pivotY);
+  }
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  ctx.restore();
+}
+
 function drawStickerOverlay(
   ctx: CanvasRenderingContext2D,
   clip: TimelineClip,
@@ -2272,7 +2348,12 @@ export function renderFrameToCanvas(
       }
       const isSelected = !options.isExporting && options.selectedClipId === clip.id;
       if (clip.kind === 'text') {
-        drawTextOverlay(ctx, clip, time, width, height, isSelected);
+        const cachedBitmap = !isSelected ? options.cachedTextOverlays?.get(clip.id) : undefined;
+        if (cachedBitmap && clip.text) {
+          drawCachedTextOverlay(ctx, clip, cachedBitmap, time, width, height);
+        } else {
+          drawTextOverlay(ctx, clip, time, width, height, isSelected);
+        }
       } else if (clip.kind === 'sticker') {
         drawStickerOverlay(ctx, clip, time, width, height, isSelected);
       } else if (clip.kind === 'draw') {

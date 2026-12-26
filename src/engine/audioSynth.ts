@@ -1850,7 +1850,8 @@ class StudioAudioEngine {
 
       try {
         source.loop = Boolean(clip.synthPresetId && !clip.synthPresetId.startsWith('sfx-'));
-        source.start(startAt, mediaOffset, remainingDuration);
+        source.start(startAt, mediaOffset);
+        source.stop(endAt);
         this.activeNodes.push({ source, nodes: [gain, ...dspNodes], cleanups });
       } catch {
         cleanups.forEach((fn) => fn());

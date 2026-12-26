@@ -9,7 +9,7 @@ import {
   saveVideoToPhone,
   setScreenKeepAwake,
 } from '../engine/nativeBridge';
-import { exportActiveTextOverlaysManifest } from '../engine/textOverlayExporter';
+import { prepareExportTextOverlays, ExportOverlayBundle } from '../engine/textOverlayExporter';
 import { patchWebmDuration } from '../engine/webmDurationFix';
 import { t } from '../i18n/translations';
 import { EditorProject, Language } from '../types/editor';
@@ -27,9 +27,10 @@ function pickHardwareEncoderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
   if (typeof MediaRecorder === 'undefined') {
     return { mimeType: '', ext: 'webm' };
   }
-  // Prefer hardware-accelerated H.264 MP4 & VP8 over CPU-heavy VP9 so phones export smoothly without lag!
+  // Prefer hardware-accelerated H.264/AVC + AAC MP4 for smooth native Android playback
   const candidates: Array<{ mime: string; ext: 'mp4' | 'webm' }> = [
     { mime: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
+    { mime: 'video/mp4;codecs=avc1.4D401F,mp4a.40.2', ext: 'mp4' },
     { mime: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
     { mime: 'video/mp4', ext: 'mp4' },
     { mime: 'video/webm;codecs=h264,opus', ext: 'webm' },
@@ -140,6 +141,9 @@ export function ExportModal({
     let canvasStream: MediaStream | null = null;
     let audioDest: MediaStreamAudioDestinationNode | null = null;
     let exportCanvas: HTMLCanvasElement | null = null;
+    let overlayBundle: ExportOverlayBundle | null = null;
+    let silentClockOsc: OscillatorNode | null = null;
+    let silentClockGain: GainNode | null = null;
 
     try {
       exportCanvas = document.createElement('canvas');
@@ -153,13 +157,15 @@ export function ExportModal({
         await audioCtx.resume().catch(() => {});
       }
 
-      // Prepare crisp offline Arabic/RTL transparent PNG text overlays + clip speed/fade manifest for MediaMuxer parity
+      // Pre-render & cache transparent Arabic/RTL text overlays ONCE before the frame loop
       try {
-        const exportManifest = await exportActiveTextOverlaysManifest(project, resolution);
-        saveNativeExportManifest(JSON.stringify(exportManifest));
+        overlayBundle = await prepareExportTextOverlays(project, resolution, fps);
+        saveNativeExportManifest(JSON.stringify(overlayBundle.manifest));
       } catch {
-        // Non-fatal: continue with canvas composited export seamlessly
+        overlayBundle = null;
       }
+
+      const cachedTextOverlays = overlayBundle?.bitmapCache;
 
       // Pre-warm unique video elements cleanly before recording begins (prevent duplicate src conflicts!)
       const videoClips = project.clips.filter((c) => c.kind === 'video' && c.src);
@@ -187,10 +193,40 @@ export function ExportModal({
       // Draw initial clean frame before captureStream starts
       renderFrameToCanvas(ctx, project, 0, dims.width, dims.height, mediaCache, {
         isExporting: false,
+        cachedTextOverlays,
       });
 
-      canvasStream = exportCanvas.captureStream(fps);
+      // Prefer manual 1:1 requestFrame() pacing to eliminate async captureStream phase judder
+      const probeStream = exportCanvas.captureStream(0);
+      const probeVideoTrack = probeStream.getVideoTracks()[0] as
+        | (MediaStreamTrack & { requestFrame?: () => void })
+        | undefined;
+      const useManualFramePush = typeof probeVideoTrack?.requestFrame === 'function';
+      if (useManualFramePush) {
+        canvasStream = probeStream;
+      } else {
+        probeStream.getTracks().forEach((tr) => tr.stop());
+        canvasStream = exportCanvas.captureStream(fps);
+      }
+      const captureVideoTrack = canvasStream.getVideoTracks()[0] as
+        | (MediaStreamTrack & { requestFrame?: () => void })
+        | undefined;
+
       audioDest = audioCtx.createMediaStreamDestination();
+
+      // Continuous 0-gain silent clock bed keeps MediaRecorder's audio track streaming smoothly
+      // during muted clips, gaps, or photo slideshows so audio NEVER stalls the video track.
+      try {
+        silentClockOsc = audioCtx.createOscillator();
+        silentClockGain = audioCtx.createGain();
+        silentClockGain.gain.value = 0;
+        silentClockOsc.connect(silentClockGain);
+        silentClockGain.connect(audioDest);
+        silentClockOsc.start();
+      } catch {
+        silentClockOsc = null;
+        silentClockGain = null;
+      }
 
       const combinedTracks: MediaStreamTrack[] = [
         ...canvasStream.getVideoTracks(),
@@ -201,13 +237,13 @@ export function ExportModal({
       const { mimeType: supportedMime, ext } = pickHardwareEncoderMime();
       setDownloadExt(ext);
 
-      // Mobile-tuned bitrates: crisp quality without overwhelming hardware encoder RAM/CPU
+      // Balanced mobile hardware bitrates: 4 Mbps (720p), 7 Mbps (1080p), 9.5 Mbps (2K)
       const bitrate =
         resolution === '2k'
-          ? 8_500_000
+          ? 9_500_000
           : resolution === '1080p'
-          ? 5_500_000
-          : 3_600_000;
+          ? 7_000_000
+          : 4_000_000;
 
       const recorder = new MediaRecorder(
         combinedStream,
@@ -230,17 +266,20 @@ export function ExportModal({
           resolve(new Blob(chunks, { type: supportedMime || (ext === 'mp4' ? 'video/mp4' : 'video/webm') }));
         };
         recorder.onstop = finish;
-        // Fallback safety timeout so MediaRecorder can never hang forever on flaky Android codecs
         recorder.onerror = finish;
       });
 
       await audioEngine.startTimelineAudio(project.clips, project.tracks, 0, audioDest);
-      // Start WITHOUT a 1000ms timeslice so Chromium/WebView does NOT write a 00:01 fragmented mvhd duration!
+      // Start WITHOUT a timeslice so Chromium/WebView writes a single clean container without 1s fragment bugs
       recorder.start();
 
+      // Push initial t=0 frame immediately
+      if (useManualFramePush) {
+        captureVideoTrack?.requestFrame?.();
+      }
+
       const startWall = performance.now();
-      const frameIntervalMs = 1000 / fps;
-      let lastDrawWall = -frameIntervalMs;
+      let lastRenderedFrameIdx = 0;
       let lastProgressPct = -1;
 
       const playPending = new WeakSet<HTMLVideoElement>();
@@ -252,13 +291,18 @@ export function ExportModal({
             resolve();
             return;
           }
-          const elapsed = (now - startWall) / 1000;
-          const clamped = Math.min(totalDuration, elapsed);
+          const elapsed = Math.max(0, (now - startWall) / 1000);
+          const targetFrameIdx = Math.floor(elapsed * fps);
+          const isFinalFrame = elapsed >= totalDuration;
 
-          if (now - lastDrawWall >= frameIntervalMs * 0.9 || elapsed >= totalDuration) {
-            lastDrawWall = now;
+          if (targetFrameIdx > lastRenderedFrameIdx || isFinalFrame) {
+            lastRenderedFrameIdx = targetFrameIdx;
+            // Align logical timestamp cleanly to constant target frame grid (e.g. n / 30s)
+            const frameTime = isFinalFrame
+              ? totalDuration
+              : Math.min(totalDuration, targetFrameIdx / fps);
 
-            // Track active video sources so split clips sharing the same src NEVER pause each other!
+            // Track active video sources so split clips sharing the same src NEVER pause each other
             const activeSrcs = new Set<string>();
 
             for (let i = 0; i < videoClips.length; i++) {
@@ -267,31 +311,31 @@ export function ExportModal({
               const v = mediaCache.videos.get(src);
               if (!v) continue;
 
-              const isActive = clamped >= c.start && clamped < c.start + c.duration;
+              const isActive = frameTime >= c.start && frameTime < c.start + c.duration;
               if (!isActive) continue;
 
               activeSrcs.add(src);
+              const speed = Math.max(0.25, Math.min(4, c.speed || 1));
               const maxDur =
                 Number.isFinite(v.duration) && v.duration > 0
                   ? v.duration
-                  : (c.trimStart || 0) + c.duration * c.speed + 0.1;
-              const elapsedMedia = (clamped - c.start) * c.speed;
+                  : (c.trimStart || 0) + c.duration * speed + 0.1;
+              const elapsedMedia = (frameTime - c.start) * speed;
               const targetVideoTime = c.reversed
                 ? Math.max(
                     c.trimStart || 0,
-                    Math.min(maxDur - 0.03, (c.trimStart || 0) + c.duration * c.speed) - elapsedMedia
+                    Math.min(maxDur - 0.03, (c.trimStart || 0) + c.duration * speed) - elapsedMedia
                   )
                 : (c.trimStart || 0) + elapsedMedia;
               const bounded = Math.max(0, Math.min(maxDur - 0.02, targetVideoTime));
               const isClipMuted = c.muted || Boolean(project.tracks[c.track]?.muted);
 
               if (audioDest) {
-                audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest, clamped);
+                audioEngine.syncVideoAudioFx(v, c, isClipMuted, audioDest, frameTime);
               }
 
-              const targetRate = Math.max(0.25, Math.min(4, c.speed));
-              if (Math.abs(v.playbackRate - targetRate) > 0.01) {
-                v.playbackRate = targetRate;
+              if (Math.abs(v.playbackRate - speed) > 0.01) {
+                v.playbackRate = speed;
               }
 
               if (c.reversed) {
@@ -302,7 +346,7 @@ export function ExportModal({
                   lastSeekMs.set(v, now);
                 }
               } else if (v.paused && !playPending.has(v)) {
-                if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.14) {
+                if (!v.seeking && Math.abs(v.currentTime - bounded) > 0.1) {
                   v.currentTime = bounded;
                   lastSeekMs.set(v, now);
                 }
@@ -314,9 +358,8 @@ export function ExportModal({
                     playPending.delete(v);
                   });
               } else if (!v.paused && !v.seeking) {
-                // Gentle 650ms cooldown drift guard prevents Android MediaCodec seek-storms!
                 const prevSeek = lastSeekMs.get(v) || 0;
-                if (Math.abs(v.currentTime - bounded) > 0.55 && now - prevSeek > 650) {
+                if (Math.abs(v.currentTime - bounded) > 0.38 && now - prevSeek > 500) {
                   v.currentTime = bounded;
                   lastSeekMs.set(v, now);
                 }
@@ -328,7 +371,7 @@ export function ExportModal({
               const c = videoClips[i];
               const src = c.src || '';
               if (!src || activeSrcs.has(src)) continue;
-              const timeUntil = c.start - clamped;
+              const timeUntil = c.start - frameTime;
               if (timeUntil > 0 && timeUntil <= 0.45) {
                 const v = mediaCache.videos.get(src);
                 if (v && v.paused && !v.seeking && v.readyState >= 1) {
@@ -340,26 +383,30 @@ export function ExportModal({
               }
             }
 
-            // Only pause/mute videos whose src is NOT active in ANY clip at this timestamp!
+            // Pause videos whose src is NOT active at this timestamp
             mediaCache.videos.forEach((v, src) => {
               if (!activeSrcs.has(src)) {
                 if (!v.paused) v.pause();
               }
             });
 
-            // Use medium smoothing quality on GPU for crisp frames at 2x speed with zero lag
-            renderFrameToCanvas(ctx, project, clamped, dims.width, dims.height, mediaCache, {
+            renderFrameToCanvas(ctx, project, frameTime, dims.width, dims.height, mediaCache, {
               isExporting: false,
+              cachedTextOverlays,
             });
 
-            const pct = Math.min(99, Math.round((clamped / totalDuration) * 100));
+            if (useManualFramePush) {
+              captureVideoTrack?.requestFrame?.();
+            }
+
+            const pct = Math.min(99, Math.round((frameTime / totalDuration) * 100));
             if (pct !== lastProgressPct) {
               lastProgressPct = pct;
               setProgress(pct);
             }
           }
 
-          if (elapsed >= totalDuration) {
+          if (isFinalFrame) {
             resolve();
             return;
           }
@@ -415,7 +462,7 @@ export function ExportModal({
       const url = URL.createObjectURL(blob);
       setDownloadUrl(url);
 
-      // Stage 2: Remux cleanly & stream into Phone Gallery (Movies/FoxCut) with exact duration & working timer!
+      // Stage 2: Remux / CFR-normalize cleanly & stream into Phone Gallery (Movies/FoxCut)
       setStatus('saving');
       await handleSaveExportedBlob(blob, ext, exportedDurationMs);
       setStatus('done');
@@ -424,6 +471,14 @@ export function ExportModal({
       setStatus('error');
       setErrorMsg(err instanceof Error ? err.message : 'Export failed');
     } finally {
+      try {
+        silentClockOsc?.stop();
+        silentClockOsc?.disconnect();
+        silentClockGain?.disconnect();
+      } catch {
+        // ignore
+      }
+      overlayBundle?.dispose();
       audioEngine.resetVideoAudioRoutes();
       canvasStream?.getTracks().forEach((tr) => tr.stop());
       audioDest?.stream.getTracks().forEach((tr) => tr.stop());
