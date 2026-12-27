@@ -9,13 +9,22 @@ on:
       - 'version.json'
       - 'public/version.json'
   workflow_dispatch:
+    inputs:
+      update_type:
+        description: 'Release type (apk = full signed APK, ota = web bundle only)'
+        required: false
+        default: 'apk'
+        type: choice
+        options:
+          - apk
+          - ota
 
 permissions:
   contents: write
 
 jobs:
   hybrid-update:
-    name: Auto-Detect & Publish FoxCut Update (OTA or Full APK)
+    name: Build & Publish FoxCut Signed APK Update
     runs-on: ubuntu-latest
 
     steps:
@@ -24,13 +33,12 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Detect UPDATE_TYPE (ota vs apk) and compute versions
+      - name: Determine UPDATE_TYPE and compute next versionCode
         id: meta
         run: |
-          # Determine UPDATE_TYPE via git diff HEAD~1 HEAD
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            UPDATE_TYPE="apk"
-            REASON="manual workflow_dispatch"
+            UPDATE_TYPE="${{ github.event.inputs.update_type || 'apk' }}"
+            REASON="manual workflow_dispatch (${UPDATE_TYPE})"
           elif ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             UPDATE_TYPE="apk"
             REASON="first commit / no parent commit"
@@ -38,15 +46,17 @@ jobs:
             CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD | grep -vE '^(public/)?version\.json$' || true)
             echo "Changed files since HEAD~1:"
             echo "${CHANGED_FILES:-<none>}"
+            # Always build a fresh signed APK with bumped versionCode for app/src/native/config changes
+            # so the Android in-app updater reliably detects and installs the new APK.
             if [ -z "$CHANGED_FILES" ]; then
               UPDATE_TYPE="apk"
               REASON="no diff detected (fallback to apk)"
-            elif echo "$CHANGED_FILES" | grep -qE '^(android/|capacitor\.config\.|package\.json$|scripts/configure-android\.mjs$|\.github/workflows/)'; then
+            elif echo "$CHANGED_FILES" | grep -qE '^(src/|public/|index\.html$|android/|capacitor\.config\.|package\.json$|scripts/|\.github/workflows/|vite\.config\.)'; then
               UPDATE_TYPE="apk"
-              REASON="native/config/dependency file changed"
+              REASON="app source/native/config changed (full APK build)"
             else
-              UPDATE_TYPE="ota"
-              REASON="web-only files changed"
+              UPDATE_TYPE="apk"
+              REASON="default full APK build"
             fi
           fi
 
@@ -244,18 +254,22 @@ jobs:
           path: release-apk/*.apk
           retention-days: 30
 
-      - name: Publish GitHub Release (OTA dist-web.zip only, or APK + dist-web.zip)
+      - name: Publish GitHub Release (Full APK + dist-web.zip, or OTA dist-web.zip)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s)
           gh release delete "${RELEASE_TAG}" --yes 2>/dev/null || true
           if [ "$UPDATE_TYPE" = "apk" ]; then
+            if [ ! -s "release-apk/${APK_NAME}" ]; then
+              echo "ERROR: APK file release-apk/${APK_NAME} is missing or empty!"
+              exit 1
+            fi
             gh release create "${RELEASE_TAG}" \
               "release-apk/${APK_NAME}" \
               "release-apk/dist-web.zip" \
               --title "FoxCut ${RELEASE_TAG} (Full APK)" \
-              --notes "إصدار APK كامل من FoxCut (${RELEASE_TAG}) — ${COMMIT_MSG}"
+              --notes "إصدار APK كامل من FoxCut (${RELEASE_TAG} • versionCode ${APP_VERSION_CODE}) — ${COMMIT_MSG}"
           else
             gh release create "${RELEASE_TAG}" \
               "release-apk/dist-web.zip" \

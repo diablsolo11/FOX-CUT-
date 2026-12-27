@@ -1,7 +1,7 @@
 import fs from 'fs';
 
 // Bump this integer ONLY when native Android Java/Manifest capabilities change
-export const NATIVE_SHELL_ID = 6;
+export const NATIVE_SHELL_ID = 7;
 
 // Guard: Only run Android configuration when Capacitor has generated the real android/ project
 const androidMainDir = 'android/app/src/main';
@@ -87,6 +87,7 @@ const mainActPath = `${androidMainDir}/java/com/redfox/foxcut/MainActivity.java`
 if (fs.existsSync(mainActPath)) {
   const githubRepo = (process.env.GITHUB_REPOSITORY || 'diablsolo11/FOX-CUT-').trim();
   const githubBranch = (process.env.GITHUB_REF_NAME || 'main').trim();
+  const versionJsonApiUrl = `https://api.github.com/repos/${githubRepo}/contents/version.json?ref=${githubBranch}`;
   const versionJsonBaseUrl = `https://raw.githubusercontent.com/${githubRepo}/${githubBranch}/version.json`;
 
   const mainActivityCode = [
@@ -151,6 +152,7 @@ if (fs.existsSync(mainActPath)) {
     '',
     'public class MainActivity extends BridgeActivity {',
     `    private static final int NATIVE_SHELL_ID = ${NATIVE_SHELL_ID};`,
+    `    private static final String VERSION_JSON_API_URL = "${versionJsonApiUrl}";`,
     `    private static final String VERSION_JSON_URL = "${versionJsonBaseUrl}";`,
     '    private static final String OTA_PREFS = "foxcut_ota_prefs";',
     '    private static final String KEY_LAST_APK_VERSION = "last_apk_version_code";',
@@ -352,6 +354,9 @@ if (fs.existsSync(mainActPath)) {
     '            conn.setRequestProperty("User-Agent", "FoxCut-Android-Updater");',
     '            conn.setRequestProperty("Cache-Control", "no-cache");',
     '            conn.setRequestProperty("Pragma", "no-cache");',
+    '            if (currentUrl.contains("api.github.com/repos/") && currentUrl.contains("/contents/")) {',
+    '                conn.setRequestProperty("Accept", "application/vnd.github.v3.raw");',
+    '            }',
     '            int code = conn.getResponseCode();',
     '            if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP || code == HttpURLConnection.HTTP_SEE_OTHER || code == 307 || code == 308) {',
     '                String nextLoc = conn.getHeaderField("Location");',
@@ -545,8 +550,11 @@ if (fs.existsSync(mainActPath)) {
     '        lastUpdateCheckMs = now;',
     '        new Thread(() -> {',
     '            try {',
-    '                String url = VERSION_JSON_URL + "?t=" + System.currentTimeMillis();',
-    '                String raw = fetchUrlTextInternal(url);',
+    '                long ts = System.currentTimeMillis();',
+    '                String raw = fetchUrlTextInternal(VERSION_JSON_API_URL + "&t=" + ts);',
+    '                if (raw == null || !raw.trim().startsWith("{")) {',
+    '                    raw = fetchUrlTextInternal(VERSION_JSON_URL + "?t=" + ts);',
+    '                }',
     '                if (raw == null || !raw.trim().startsWith("{")) return;',
     '                JSONObject parsed = new JSONObject(raw);',
     '',
@@ -2079,8 +2087,21 @@ const gradlePath = 'android/app/build.gradle';
 if (fs.existsSync(gradlePath)) {
   let gradle = fs.readFileSync(gradlePath, 'utf8');
 
-  const envVersionCode = Number(process.env.APP_VERSION_CODE || 0);
-  const envVersionName = (process.env.APP_VERSION_NAME || '').trim();
+  let envVersionCode = Number(process.env.APP_VERSION_CODE || 0);
+  let envVersionName = (process.env.APP_VERSION_NAME || '').trim();
+  if ((!envVersionCode || !envVersionName) && fs.existsSync('version.json')) {
+    try {
+      const vj = JSON.parse(fs.readFileSync('version.json', 'utf8'));
+      if (!envVersionCode && Number(vj.latest_version_code) > 0) {
+        envVersionCode = Number(vj.latest_version_code);
+      }
+      if (!envVersionName && typeof vj.latest_version_name === 'string') {
+        envVersionName = vj.latest_version_name.replace(/^v/, '').trim();
+      }
+    } catch {
+      // ignore invalid version.json
+    }
+  }
   if (envVersionCode > 0) {
     gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${envVersionCode}`);
   }

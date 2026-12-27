@@ -152,6 +152,29 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
     }
 
     // 2. Also perform resilient JS background check (works in both native WebView & web)
+    const parseVersionPayload = (rawObj: unknown): VersionInfo | null => {
+      if (!rawObj || typeof rawObj !== 'object') return null;
+      const obj = rawObj as Record<string, unknown>;
+      if (typeof obj.latest_version_code === 'number') {
+        return obj as unknown as VersionInfo;
+      }
+      // Handle GitHub Contents API JSON wrapper ({ content: "<base64>", encoding: "base64" })
+      if (typeof obj.content === 'string' && obj.encoding === 'base64') {
+        try {
+          const decoded = atob(obj.content.replace(/\s+/g, ''));
+          const bytes = Uint8Array.from(decoded, (c) => c.charCodeAt(0));
+          const text = new TextDecoder('utf-8').decode(bytes);
+          const inner = JSON.parse(text) as VersionInfo;
+          if (inner && typeof inner.latest_version_code === 'number') {
+            return inner;
+          }
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+
     const checkForUpdates = async () => {
       try {
         const updater = win.AndroidAppUpdater;
@@ -161,11 +184,14 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
         const branch =
           (import.meta.env.VITE_GITHUB_BRANCH as string | undefined)?.trim() || 'main';
         const ts = Date.now();
+        // Check GitHub Contents API first (zero 5-minute Fastly CDN cache lag), then raw.githubusercontent.com fallback
         const urlsToTry: string[] = [
+          `https://api.github.com/repos/${githubRepo}/contents/version.json?ref=${branch}&t=${ts}`,
           `https://raw.githubusercontent.com/${githubRepo}/${branch}/version.json?t=${ts}`,
         ];
         if (branch !== 'main') {
           urlsToTry.push(
+            `https://api.github.com/repos/${githubRepo}/contents/version.json?ref=main&t=${ts}`,
             `https://raw.githubusercontent.com/${githubRepo}/main/version.json?t=${ts}`
           );
         }
@@ -176,8 +202,8 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
             try {
               const raw = updater.fetchText(url);
               if (raw && raw.trim().startsWith('{')) {
-                const parsed = JSON.parse(raw) as VersionInfo;
-                if (parsed && typeof parsed.latest_version_code === 'number') {
+                const parsed = parseVersionPayload(JSON.parse(raw));
+                if (parsed) {
                   data = parsed;
                   break;
                 }
@@ -188,10 +214,10 @@ export function AppUpdaterModal({ readyToShow = true }: AppUpdaterModalProps) {
           }
 
           try {
-            const res = await fetch(url);
+            const res = await fetch(url, { cache: 'no-store' });
             if (res.ok) {
-              const parsed = (await res.json()) as VersionInfo;
-              if (parsed && typeof parsed.latest_version_code === 'number') {
+              const parsed = parseVersionPayload(await res.json());
+              if (parsed) {
                 data = parsed;
                 break;
               }
