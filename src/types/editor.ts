@@ -10,16 +10,20 @@ export type TrackType = 'overlay' | 'pip' | 'video' | 'audio';
 
 export type ClipKind = 'video' | 'image' | 'text' | 'sticker' | 'audio' | 'draw' | 'effect';
 
+export type TransitionCategory = 'basic' | 'camera' | 'light' | 'blur';
+
 export type TransitionType =
   | 'none'
   | 'crossfade'
   | 'fade-black'
   | 'fade-white'
+  | 'flash'
   | 'flash-red'
   | 'slide-left'
   | 'slide-right'
   | 'slide-up'
   | 'slide-down'
+  | 'push'
   | 'zoom-in'
   | 'zoom-out'
   | 'wipe-right'
@@ -32,6 +36,7 @@ export type TransitionType =
   | 'blinds'
   | 'blur-dissolve'
   | 'spin'
+  | 'shake'
   | 'glitch';
 
 export type MotionPreset =
@@ -99,9 +104,20 @@ export interface AudioFxSettings {
   voiceEffect: VoiceEffectPreset;
 }
 
-export type StickerCategory = 'emojis' | 'social' | 'editing' | 'arrows' | 'reactions' | 'fx';
+export type StickerCategory = 'trending' | 'arrows' | 'social' | 'badges' | 'emojis' | 'frames';
 
 export type StickerType =
+  // CapCut-Style Pro Vector CTA, Badges, Callouts & Frames
+  | 'yt-subscribe'
+  | 'tiktok-follow'
+  | 'glow-arrow'
+  | 'speech-bubble'
+  | 'badge-new'
+  | 'badge-wait'
+  | 'badge-trending'
+  | 'neon-frame'
+  | 'cinema-frame'
+  | 'polaroid-frame'
   // Social & Creator CTA
   | 'redfox'
   | 'subscribe'
@@ -311,6 +327,7 @@ export interface TimelineClip {
 
   // Visual grading, masks, FX & transitions (video / image)
   filterId: string;
+  filterIntensity?: number; // 0 to 100 (default 100)
   adjustments: ColorAdjustments;
   transitionIn: TransitionType;
   transitionDuration: number;
@@ -380,8 +397,18 @@ export type SidebarTab =
   | 'transitions'
   | 'stickers';
 
+export type FilterCategory =
+  | 'featured'
+  | 'cinematic'
+  | 'portrait'
+  | 'vintage'
+  | 'moody'
+  | 'bw'
+  | 'nature';
+
 export interface FilterPreset {
   id: string;
+  category: FilterCategory;
   nameAr: string;
   nameEn: string;
   cssFilter: string;
@@ -431,6 +458,7 @@ export interface ClipExportConfig {
   fadeIn: number; // 0..2s typical
   fadeOut: number; // 0..2s typical
   filterId?: string;
+  filterIntensity?: number; // 0..100
   filterCss?: string;
   tintColor?: string;
   tintAlpha?: number;

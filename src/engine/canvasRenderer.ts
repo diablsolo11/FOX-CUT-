@@ -40,6 +40,29 @@ function easeOutBounce(t: number): number {
 
 const FILTER_PRESET_MAP = new Map(FILTER_PRESETS.map((f) => [f.id, f]));
 
+/**
+ * Mathematically interpolates a preset CSS filter string by intensity (0..100%).
+ * 0% returns 'none', 100% returns the full preset strength.
+ */
+export function scaleFilterCss(cssFilter: string, intensityPct = 100): string {
+  const k = Math.max(0, Math.min(1, intensityPct / 100));
+  if (!cssFilter || cssFilter === 'none' || k <= 0.005) return 'none';
+  if (k >= 0.995) return cssFilter;
+  return cssFilter.replace(
+    /(brightness|contrast|saturate|sepia|grayscale|hue-rotate)\(([-+]?[\d.]+)(deg|%)?\)/g,
+    (_match, fn: string, numStr: string, unit?: string) => {
+      const val = parseFloat(numStr);
+      if (!Number.isFinite(val)) return _match;
+      const neutral = fn === 'brightness' || fn === 'contrast' || fn === 'saturate' ? 1 : 0;
+      const scaled = neutral + (val - neutral) * k;
+      if (fn === 'hue-rotate') {
+        return `${fn}(${Math.round(scaled)}${unit || 'deg'})`;
+      }
+      return `${fn}(${scaled.toFixed(2)}${unit || ''})`;
+    }
+  );
+}
+
 function buildFilterString(clip: TimelineClip): {
   filter: string;
   tintColor?: string;
@@ -53,6 +76,15 @@ function buildFilterString(clip: TimelineClip): {
   const adj = clip.adjustments;
   const preset =
     clip.filterId === 'none' ? undefined : FILTER_PRESET_MAP.get(clip.filterId);
+  const filterIntensity = Math.max(0, Math.min(100, clip.filterIntensity ?? 100));
+  const scaledPresetCss =
+    preset && preset.cssFilter !== 'none'
+      ? scaleFilterCss(preset.cssFilter, filterIntensity)
+      : 'none';
+  const scaledTintAlpha =
+    preset?.tintAlpha && filterIntensity > 0
+      ? Number((preset.tintAlpha * (filterIntensity / 100)).toFixed(3))
+      : undefined;
 
   // Fast path: skip array allocation when untouched
   const retouch = clip.retouch || 0;
@@ -64,7 +96,7 @@ function buildFilterString(clip: TimelineClip): {
   const shadows = adj.shadows || 0;
   const sharpness = adj.sharpness || 0;
   if (
-    (!preset || preset.cssFilter === 'none') &&
+    scaledPresetCss === 'none' &&
     adj.brightness === 0 &&
     adj.contrast === 0 &&
     adj.saturation === 0 &&
@@ -83,8 +115,8 @@ function buildFilterString(clip: TimelineClip): {
   ) {
     return {
       filter: 'none',
-      tintColor: preset?.tintColor,
-      tintAlpha: preset?.tintAlpha,
+      tintColor: scaledTintAlpha ? preset?.tintColor : undefined,
+      tintAlpha: scaledTintAlpha,
       vignette: adj.vignette || 0,
       fade: adj.fade || 0,
       highlights: 0,
@@ -95,8 +127,8 @@ function buildFilterString(clip: TimelineClip): {
 
   const parts: string[] = [];
 
-  if (preset && preset.cssFilter !== 'none') {
-    parts.push(preset.cssFilter);
+  if (scaledPresetCss !== 'none') {
+    parts.push(scaledPresetCss);
   }
 
   // Exposure scales luminance perceptually (like stops); highlights/shadows/sharpness refine tone & clarity
@@ -130,8 +162,8 @@ function buildFilterString(clip: TimelineClip): {
 
   return {
     filter: parts.length > 0 ? parts.join(' ') : 'none',
-    tintColor: preset?.tintColor,
-    tintAlpha: preset?.tintAlpha,
+    tintColor: scaledTintAlpha ? preset?.tintColor : undefined,
+    tintAlpha: scaledTintAlpha,
     vignette: adj.vignette || 0,
     fade: adj.fade || 0,
     highlights,
@@ -1066,6 +1098,7 @@ function drawPipVisualClip(
       case 'crossfade':
       case 'fade-black':
       case 'fade-white':
+      case 'flash':
       case 'flash-red':
       case 'blur-dissolve':
         extraAlpha = trP;
@@ -1079,7 +1112,8 @@ function drawPipVisualClip(
         extraScale = 1.45 - 0.45 * trP;
         break;
       case 'slide-left':
-        offsetX = width * 0.4 * (1 - trP);
+      case 'push':
+        offsetX = width * 0.42 * (1 - trP);
         extraAlpha = trP;
         break;
       case 'slide-right':
@@ -1098,6 +1132,12 @@ function drawPipVisualClip(
         extraAlpha = trP;
         extraScale = 0.7 + 0.3 * trP;
         extraRot = -(1 - trP) * 40;
+        break;
+      case 'shake':
+        extraAlpha = Math.min(1, trP * 1.4);
+        offsetX = Math.sin(localTime * 68) * width * 0.025 * (1 - trP);
+        offsetY = Math.cos(localTime * 54) * height * 0.018 * (1 - trP);
+        extraRot = Math.sin(localTime * 62) * 3.5 * (1 - trP);
         break;
       default:
         extraAlpha = trP;
@@ -1598,6 +1638,229 @@ export function drawStickerOverlay(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(st.emoji, 0, fontSize * 0.05);
+  } else if (st.stickerType === 'yt-subscribe') {
+    const bw = iconR * 3.55;
+    const bh = iconR * 1.18;
+    boundsW = bw;
+    boundsH = bh;
+    const grad = ctx.createLinearGradient(-bw / 2, -bh / 2, bw / 2, bh / 2);
+    grad.addColorStop(0, '#ff2a3c');
+    grad.addColorStop(1, '#c81224');
+    ctx.fillStyle = grad;
+    drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.48);
+    ctx.fill();
+    ctx.lineWidth = Math.max(2, iconR * 0.04);
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.stroke();
+
+    // Play circle icon on left
+    ctx.shadowColor = 'transparent';
+    const px = -bw * 0.31;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(px, 0, bh * 0.31, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e11d2f';
+    ctx.beginPath();
+    ctx.moveTo(px - bh * 0.08, -bh * 0.14);
+    ctx.lineTo(px + bh * 0.15, 0);
+    ctx.lineTo(px - bh * 0.08, bh * 0.14);
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp SUBSCRIBE label
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(bh * 0.4)}px "Montserrat", "Cairo", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('SUBSCRIBE', bw * 0.12, bh * 0.03);
+  } else if (st.stickerType === 'tiktok-follow') {
+    const bw = iconR * 3.15;
+    const bh = iconR * 1.14;
+    boundsW = bw;
+    boundsH = bh;
+    // Cyan/Rose chromatic offset glow layers
+    ctx.fillStyle = '#22d3ee';
+    drawRoundedRect(ctx, -bw / 2 - iconR * 0.07, -bh / 2 - iconR * 0.04, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.fillStyle = '#f43f5e';
+    drawRoundedRect(ctx, -bw / 2 + iconR * 0.07, -bh / 2 + iconR * 0.04, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.fillStyle = '#0c0d12';
+    drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.5);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(bh * 0.43)}px "Montserrat", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FOLLOW +', 0, bh * 0.03);
+  } else if (st.stickerType === 'badge-new' || st.stickerType === 'badge-trending') {
+    const isHot = st.stickerType === 'badge-trending';
+    const bw = iconR * 2.55;
+    const bh = iconR * 1.08;
+    boundsW = bw;
+    boundsH = bh;
+    ctx.save();
+    ctx.rotate((-7 * Math.PI) / 180);
+    const grad = ctx.createLinearGradient(-bw / 2, -bh / 2, bw / 2, bh / 2);
+    if (isHot) {
+      grad.addColorStop(0, '#f97316');
+      grad.addColorStop(1, '#e11d48');
+    } else {
+      grad.addColorStop(0, '#f43f5e');
+      grad.addColorStop(1, '#ec4899');
+    }
+    ctx.fillStyle = grad;
+    drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.28);
+    ctx.fill();
+    ctx.lineWidth = Math.max(2.5, iconR * 0.055);
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `900 ${Math.round(bh * 0.5)}px "Montserrat", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(isHot ? 'HOT #1' : 'NEW ★', 0, bh * 0.04);
+    ctx.restore();
+  } else if (st.stickerType === 'badge-wait') {
+    const bw = iconR * 3.75;
+    const bh = iconR * 1.15;
+    boundsW = bw;
+    boundsH = bh;
+    ctx.fillStyle = '#facc15';
+    drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.22);
+    ctx.fill();
+    ctx.lineWidth = Math.max(3, iconR * 0.065);
+    ctx.strokeStyle = '#09090b';
+    ctx.stroke();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#09090b';
+    ctx.font = `900 ${Math.round(bh * 0.43)}px "Montserrat", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('WAIT FOR IT...', 0, bh * 0.04);
+  } else if (st.stickerType === 'glow-arrow') {
+    const r = iconR * 1.15;
+    boundsW = r * 2.5;
+    boundsH = r * 1.6;
+    ctx.shadowColor = st.accentColor;
+    ctx.shadowBlur = Math.max(18, iconR * 0.45);
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = st.accentColor;
+    ctx.lineWidth = Math.max(6, iconR * 0.22);
+    ctx.beginPath();
+    ctx.moveTo(-r * 1.05, r * 0.48);
+    ctx.quadraticCurveTo(-r * 0.2, -r * 0.55, r * 0.9, -r * 0.12);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(r * 0.42, -r * 0.58);
+    ctx.lineTo(r * 0.98, -r * 0.12);
+    ctx.lineTo(r * 0.46, r * 0.36);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(2.5, iconR * 0.075);
+    ctx.beginPath();
+    ctx.moveTo(-r * 1.05, r * 0.48);
+    ctx.quadraticCurveTo(-r * 0.2, -r * 0.55, r * 0.9, -r * 0.12);
+    ctx.stroke();
+  } else if (st.stickerType === 'speech-bubble') {
+    const bw = iconR * 2.95;
+    const bh = iconR * 1.7;
+    boundsW = bw;
+    boundsH = bh * 1.25;
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = Math.max(3.5, iconR * 0.075);
+    drawRoundedRect(ctx, -bw / 2, -bh / 2, bw, bh, bh * 0.35);
+    ctx.fill();
+    ctx.stroke();
+    // Tail pointer
+    ctx.beginPath();
+    ctx.moveTo(-bw * 0.22, bh * 0.46);
+    ctx.lineTo(-bw * 0.34, bh * 0.78);
+    ctx.lineTo(-bw * 0.02, bh * 0.48);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Accent dots inside bubble
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#f24957';
+    [-0.22, 0, 0.22].forEach((dx) => {
+      ctx.beginPath();
+      ctx.arc(bw * dx, 0, bh * 0.1, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  } else if (st.stickerType === 'neon-frame') {
+    const fw = width * 0.88;
+    const fh = height * 0.86;
+    boundsW = fw;
+    boundsH = fh;
+    const rad = Math.min(width, height) * 0.04;
+    ctx.shadowColor = '#22d3ee';
+    ctx.shadowBlur = Math.max(20, Math.min(width, height) * 0.032);
+    ctx.shadowOffsetY = 0;
+    ctx.strokeStyle = '#22d3ee';
+    ctx.lineWidth = Math.max(4, height * 0.0055);
+    drawRoundedRect(ctx, -fw / 2, -fh / 2, fw, fh, rad);
+    ctx.stroke();
+    ctx.shadowColor = '#f43f5e';
+    ctx.strokeStyle = '#f43f5e';
+    ctx.lineWidth = Math.max(2.5, height * 0.003);
+    drawRoundedRect(ctx, -fw / 2 + 6, -fh / 2 + 6, fw - 12, fh - 12, Math.max(6, rad - 4));
+    ctx.stroke();
+  } else if (st.stickerType === 'cinema-frame') {
+    const fw = width * 0.88;
+    const fh = height * 0.86;
+    const corner = Math.min(width, height) * 0.075;
+    boundsW = fw;
+    boundsH = fh;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = Math.max(3, height * 0.0042);
+    const x1 = -fw / 2;
+    const y1 = -fh / 2;
+    const x2 = fw / 2;
+    const y2 = fh / 2;
+    const corners: [number, number, number, number, number, number][] = [
+      [x1, y1 + corner, x1, y1, x1 + corner, y1],
+      [x2 - corner, y1, x2, y1, x2, y1 + corner],
+      [x1, y2 - corner, x1, y2, x1 + corner, y2],
+      [x2 - corner, y2, x2, y2, x2, y2 - corner],
+    ];
+    corners.forEach(([ax, ay, bx, by, cx, cy]) => {
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+    });
+    // REC dot top-left
+    const recR = Math.max(5, Math.min(width, height) * 0.012);
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(x1 + corner * 0.55, y1 + corner * 0.55, recR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `800 ${Math.round(recR * 2.1)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('REC', x1 + corner * 0.55 + recR * 1.6, y1 + corner * 0.55);
+  } else if (st.stickerType === 'polaroid-frame') {
+    const fw = width * 0.86;
+    const fh = height * 0.86;
+    boundsW = fw;
+    boundsH = fh;
+    const sidePad = Math.min(width, height) * 0.045;
+    const bottomPad = Math.min(width, height) * 0.13;
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    // Top, left, right, and wide bottom Polaroid border strips
+    ctx.fillRect(-fw / 2, -fh / 2, fw, sidePad);
+    ctx.fillRect(-fw / 2, fh / 2 - bottomPad, fw, bottomPad);
+    ctx.fillRect(-fw / 2, -fh / 2 + sidePad, sidePad, fh - sidePad - bottomPad);
+    ctx.fillRect(fw / 2 - sidePad, -fh / 2 + sidePad, sidePad, fh - sidePad - bottomPad);
   } else if (st.stickerType === 'frame') {
     const fw = width * 0.86;
     const fh = height * 0.84;
@@ -2566,9 +2829,46 @@ export function renderFrameToCanvas(
           ctx.clip();
           drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1, 0, false, Boolean(options.isExporting));
           ctx.restore();
+        } else if (tr === 'flash') {
+          const glowPeak = Math.pow(Math.sin(p * Math.PI), 1.6);
+          if (p < 0.5 && prev) {
+            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, 0, 0, 1 + p * 0.08, 0, false, Boolean(options.isExporting));
+          } else {
+            drawVisualClip(ctx, current, time, width, height, mediaCache, 1, 0, 0, 1.08 - p * 0.08, 0, false, Boolean(options.isExporting));
+          }
+          ctx.save();
+          const radGrad = ctx.createRadialGradient(width / 2, height / 2, 0, width / 2, height / 2, Math.max(width, height) * 0.8);
+          radGrad.addColorStop(0, `rgba(255,255,255,${Math.min(1, glowPeak * 1.15).toFixed(2)})`);
+          radGrad.addColorStop(0.65, `rgba(255,244,214,${Math.min(0.92, glowPeak * 0.92).toFixed(2)})`);
+          radGrad.addColorStop(1, `rgba(255,255,255,${Math.min(0.8, glowPeak * 0.78).toFixed(2)})`);
+          ctx.fillStyle = radGrad;
+          ctx.fillRect(0, 0, width, height);
+          ctx.restore();
+        } else if (tr === 'push') {
+          const pushP = easeOutCubic(localTime / trDur);
+          const blurPx = Math.sin(pushP * Math.PI) * (options.isExporting ? 8 : 4);
+          ctx.save();
+          if (blurPx > 0.6) ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, -width * pushP, 0, 1 - pushP * 0.06, 0, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, 1, width * (1 - pushP), 0, 0.94 + pushP * 0.06, 0, false, Boolean(options.isExporting));
+          ctx.restore();
+        } else if (tr === 'shake') {
+          const env = Math.sin(p * Math.PI);
+          const sx = Math.sin(localTime * 72) * width * 0.042 * env;
+          const sy = Math.cos(localTime * 58) * height * 0.032 * env;
+          const rot = Math.sin(localTime * 64) * 4.2 * env;
+          if (prev && p < 0.5) {
+            drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1, sx, sy, 1 + 0.1 * env, rot, false, Boolean(options.isExporting));
+          } else {
+            drawVisualClip(ctx, current, time, width, height, mediaCache, 1, -sx, -sy, 1 + 0.1 * env, -rot, false, Boolean(options.isExporting));
+          }
         } else if (tr === 'spin') {
-          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.25, p * 45, false, Boolean(options.isExporting));
-          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.85 + 0.15 * p, -(1 - p) * 45, false, Boolean(options.isExporting));
+          const spinBlur = Math.sin(p * Math.PI) * (options.isExporting ? 10 : 5);
+          ctx.save();
+          if (spinBlur > 0.5) ctx.filter = `blur(${spinBlur.toFixed(1)}px)`;
+          if (prev) drawVisualClip(ctx, prev, prevEnd, width, height, mediaCache, 1 - p, 0, 0, 1 + p * 0.28, p * 55, false, Boolean(options.isExporting));
+          drawVisualClip(ctx, current, time, width, height, mediaCache, p, 0, 0, 0.82 + 0.18 * p, -(1 - p) * 55, false, Boolean(options.isExporting));
+          ctx.restore();
         } else if (tr === 'glitch') {
           const jitter = Math.sin(localTime * 95) * width * 0.03 * (1 - p);
           if (prev && p < 0.5) {

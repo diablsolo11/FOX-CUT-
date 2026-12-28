@@ -53,6 +53,7 @@ import {
   AspectRatio,
   CanvasBgMode,
   EditorProject,
+  FilterCategory,
   Language,
   MediaAsset,
   MotionPreset,
@@ -61,6 +62,7 @@ import {
   TextAnimation,
   TextFontFamily,
   TimelineClip,
+  TransitionCategory,
   TransitionType,
 } from '../types/editor';
 import { AutoCaptionsPanel, CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
@@ -134,6 +136,8 @@ interface MobileBottomSheetProps {
   onAddTimelineEffect?: (effectId: string, intensity?: number) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
+  onApplyTransitionToAll?: (transition: TransitionType, duration: number) => void;
+  onSwitchSheet?: (sheet: MobileSheetType) => void;
   onChangeTransitionDuration: (duration: number) => void;
   onChangeAspectRatio: (ar: AspectRatio) => void;
   onChangeFps: (fps: 30 | 60) => void;
@@ -216,11 +220,13 @@ export function MobileBottomSheet({
   onAddTimelineEffect,
   onApplyFilter,
   onApplyTransition,
+  onApplyTransitionToAll,
   onChangeTransitionDuration,
   onChangeAspectRatio,
   onChangeFps,
   onUpdateClip,
   onApplyBackgroundToAll,
+  onSwitchSheet,
 }: MobileBottomSheetProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
@@ -234,7 +240,10 @@ export function MobileBottomSheet({
   const [effectsTab, setEffectsTab] = useState<EffectsCategoryTab>(effectsInitialTab);
   const [effectTargetMode, setEffectTargetMode] = useState<'clip' | 'timeline'>('clip');
   const [timelineFxIntensity, setTimelineFxIntensity] = useState<number>(75);
+  const [filterCat, setFilterCat] = useState<'all' | FilterCategory>('all');
+  const [transitionCat, setTransitionCat] = useState<'all' | TransitionCategory>('all');
   const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
+  const [liveFilterFrame, setLiveFilterFrame] = useState<string | null>(null);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [customTextDraft, setCustomTextDraft] = useState('');
@@ -249,6 +258,13 @@ export function MobileBottomSheet({
   useEffect(() => {
     setEffectsTab(effectsInitialTab);
   }, [effectsInitialTab, sheet]);
+
+  useEffect(() => {
+    if (sheet === 'filters') {
+      const snap = onCaptureCover?.() || null;
+      if (snap) setLiveFilterFrame(snap);
+    }
+  }, [sheet, selectedClip?.id, onCaptureCover]);
 
   useEffect(() => {
     if (!isRecordingVoice) {
@@ -1120,6 +1136,31 @@ export function MobileBottomSheet({
                 </button>
               </div>
 
+              {onSwitchSheet && (
+                <button
+                  type="button"
+                  onClick={() => onSwitchSheet('captions')}
+                  className="w-full px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#d92b3a]/20 via-[#f24957]/12 to-[#181b23] border border-[#f24957]/35 hover:border-[#f24957] flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 text-start">
+                    <span className="w-9 h-9 rounded-xl bg-[#d92b3a]/25 text-[#f24957] flex items-center justify-center shrink-0">
+                      <Sparkles className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-white truncate">
+                        {t(lang, 'captionsAiQuickBanner')}
+                      </div>
+                      <div className="text-[10px] text-neutral-400 truncate mt-0.5">
+                        {t(lang, 'captionsAiQuickDesc')}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="text-[10px] font-bold text-[#f24957] bg-[#d92b3a]/15 px-2 py-1 rounded-lg shrink-0">
+                    AI
+                  </span>
+                </button>
+              )}
+
               <div className="grid grid-cols-2 gap-2">
                 {TEXT_PRESET_TEMPLATES.slice(0, 6).map((tpl) => (
                   <button
@@ -1431,44 +1472,139 @@ export function MobileBottomSheet({
             </div>
           )}
 
-          {sheet === 'filters' && (
-            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-              {FILTER_PRESETS.map((f) => {
-                const active = activeVisualClip?.filterId === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => onApplyFilter(f.id)}
-                    className={`rounded-2xl overflow-hidden border text-start cursor-pointer active:scale-95 transition-transform ${
-                      active ? 'border-[#f24957] ring-2 ring-[#f24957]/60' : 'border-white/10'
-                    }`}
-                  >
-                    <div
-                      className="h-16 w-full bg-[#0d0e11]"
-                      style={{
-                        background: f.previewGradient,
-                        filter: activeVisualClip?.thumbnail ? undefined : f.cssFilter,
-                      }}
+          {sheet === 'filters' && (() => {
+            const visibleFilters =
+              filterCat === 'all'
+                ? FILTER_PRESETS
+                : FILTER_PRESETS.filter((f) => f.id === 'none' || f.category === filterCat);
+            const filterThumb = liveFilterFrame || activeVisualClip?.thumbnail || '';
+            const currentFilterIntensity = activeVisualClip?.filterIntensity ?? 100;
+            return (
+              <div className="space-y-3">
+                {/* Filter Intensity Slider + Quick Manual Adjust Button */}
+                {activeVisualClip && (
+                  <div className="p-2.5 rounded-2xl bg-[#161923] border border-white/[0.08] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-neutral-300">
+                        {t(lang, 'filterIntensity')}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-mono-tabular font-bold text-[#f24957]">
+                          {activeVisualClip.filterId === 'none' ? '0%' : `${Math.round(currentFilterIntensity)}%`}
+                        </span>
+                        {onSwitchSheet && (
+                          <button
+                            type="button"
+                            onClick={() => onSwitchSheet('adjust')}
+                            className="px-2.5 py-1 rounded-lg bg-white/[0.07] border border-white/10 text-[11px] font-semibold text-neutral-200 cursor-pointer active:scale-95 transition-transform"
+                          >
+                            {t(lang, 'manualAdjustBtn')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {activeVisualClip.filterId !== 'none' && (
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={currentFilterIntensity}
+                        onChange={(e) =>
+                          patchVisual((c) => ({ ...c, filterIntensity: Number(e.target.value) }), false)
+                        }
+                        onPointerUp={() => patchVisual((c) => c, true)}
+                        className="studio-slider w-full h-2"
+                      />
+                    )}
+                  </div>
+                )}
+
+                {/* Horizontal CapCut-style Category Tabs */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {(
+                    [
+                      ['all', t(lang, 'filterCatAll')],
+                      ['featured', t(lang, 'filterCatFeatured')],
+                      ['cinematic', t(lang, 'filterCatCinematic')],
+                      ['portrait', t(lang, 'filterCatPortrait')],
+                      ['vintage', t(lang, 'filterCatVintage')],
+                      ['moody', t(lang, 'filterCatMoody')],
+                      ['bw', t(lang, 'filterCatBw')],
+                      ['nature', t(lang, 'filterCatNature')],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFilterCat(id)}
+                      className={`min-h-[34px] px-3 rounded-xl text-[11px] font-semibold cursor-pointer border whitespace-nowrap shrink-0 transition-colors ${
+                        filterCat === id
+                          ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
+                          : 'bg-[#1a1e28] border-white/10 text-neutral-300'
+                      }`}
                     >
-                      {activeVisualClip?.thumbnail && (
-                        <img
-                          src={activeVisualClip.thumbnail}
-                          alt={lang === 'ar' ? f.nameAr : f.nameEn}
-                          referrerPolicy="no-referrer"
-                          style={{ filter: f.cssFilter }}
-                          className="w-full h-full object-cover opacity-90"
-                        />
-                      )}
-                    </div>
-                    <div className="px-2 py-2 bg-[#1a1e28] text-[11px] font-medium text-neutral-100 truncate text-center">
-                      {lang === 'ar' ? f.nameAr : f.nameEn}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Live Video Frame Filter Strip Grid */}
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                  {visibleFilters.map((f) => {
+                    const active = activeVisualClip?.filterId === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => {
+                          onApplyFilter(f.id);
+                          if (activeVisualClip && f.id !== 'none' && (activeVisualClip.filterIntensity ?? 100) === 0) {
+                            patchVisual((c) => ({ ...c, filterIntensity: 100 }), true);
+                          }
+                        }}
+                        className={`rounded-2xl overflow-hidden border text-start cursor-pointer active:scale-95 transition-transform ${
+                          active ? 'border-[#f24957] ring-2 ring-[#f24957]/60' : 'border-white/10'
+                        }`}
+                      >
+                        <div
+                          className="h-16 w-full relative bg-[#0d0e11] overflow-hidden"
+                          style={{
+                            background: f.previewGradient,
+                            filter: filterThumb ? undefined : f.cssFilter,
+                          }}
+                        >
+                          {filterThumb && (
+                            <img
+                              src={filterThumb}
+                              alt={lang === 'ar' ? f.nameAr : f.nameEn}
+                              referrerPolicy="no-referrer"
+                              style={{ filter: f.cssFilter }}
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                          {f.tintColor && f.tintAlpha ? (
+                            <div
+                              className="absolute inset-0 pointer-events-none mix-blend-overlay"
+                              style={{ backgroundColor: f.tintColor, opacity: Math.min(0.65, f.tintAlpha * 3.2) }}
+                            />
+                          ) : null}
+                          {active && (
+                            <span className="absolute top-1.5 end-1.5 w-4 h-4 rounded-full bg-[#f24957] text-white flex items-center justify-center shadow">
+                              <Check className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-1.5 py-1.5 bg-[#1a1e28] text-[10.5px] font-semibold text-neutral-100 truncate text-center">
+                          {lang === 'ar' ? f.nameAr : f.nameEn}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           {sheet === 'adjust' && (
             activeVisualClip ? (
@@ -1480,59 +1616,105 @@ export function MobileBottomSheet({
             )
           )}
 
-          {sheet === 'transitions' && (
-            <div className="space-y-3.5">
-              {activeVisualClip && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-neutral-400 truncate">
-                      {t(lang, 'tapTransitionHint')}
-                    </span>
-                    {activeVisualClip.transitionIn !== 'none' && (
-                      <button
-                        type="button"
-                        onClick={() => onApplyTransition('none')}
-                        className="px-2.5 min-h-[32px] rounded-lg bg-rose-500/15 border border-rose-400/35 text-rose-300 text-[11px] font-semibold cursor-pointer shrink-0 active:scale-95 transition-transform"
-                      >
-                        {t(lang, 'removeTransition')}
-                      </button>
-                    )}
+          {sheet === 'transitions' && (() => {
+            const visibleTransitions =
+              transitionCat === 'all'
+                ? TRANSITION_PRESETS
+                : TRANSITION_PRESETS.filter((tr) => tr.id === 'none' || tr.category === transitionCat);
+            const curTr = activeVisualClip?.transitionIn || 'none';
+            const curDur = Math.max(0.2, Math.min(1.5, activeVisualClip?.transitionDuration || 0.5));
+            return (
+              <div className="space-y-3">
+                {activeVisualClip && (
+                  <div className="space-y-2 p-2.5 rounded-2xl bg-[#161923] border border-white/[0.08]">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] text-neutral-400 truncate">
+                        {t(lang, 'tapTransitionHint')}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {onApplyTransitionToAll && (
+                          <button
+                            type="button"
+                            onClick={() => onApplyTransitionToAll(curTr, curDur)}
+                            className="px-2.5 min-h-[30px] rounded-lg bg-[#d92b3a]/20 border border-[#f24957]/55 text-[#ff7c88] text-[11px] font-bold cursor-pointer active:scale-95 transition-transform"
+                          >
+                            {t(lang, 'applyToAllCuts')}
+                          </button>
+                        )}
+                        {curTr !== 'none' && (
+                          <button
+                            type="button"
+                            onClick={() => onApplyTransition('none')}
+                            className="px-2.5 min-h-[30px] rounded-lg bg-white/[0.06] border border-white/15 text-neutral-300 text-[11px] font-semibold cursor-pointer active:scale-95 transition-transform"
+                          >
+                            {t(lang, 'removeTransition')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <TouchSlider
+                      label={t(lang, 'transitionDuration')}
+                      value={curDur}
+                      min={0.2}
+                      max={1.5}
+                      step={0.05}
+                      unit="s"
+                      onChange={onChangeTransitionDuration}
+                    />
                   </div>
-                  <TouchSlider
-                    label={t(lang, 'transitionDuration')}
-                    value={Math.max(0.2, Math.min(1.5, activeVisualClip.transitionDuration || 0.5))}
-                    min={0.2}
-                    max={1.5}
-                    step={0.05}
-                    unit="s"
-                    onChange={onChangeTransitionDuration}
-                  />
-                </div>
-              )}
-              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-                {TRANSITION_PRESETS.map((tr) => {
-                  const active = activeVisualClip?.transitionIn === tr.id;
-                  return (
+                )}
+
+                {/* Horizontal CapCut-style Transition Category Tabs */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  {(
+                    [
+                      ['all', t(lang, 'trCatAll')],
+                      ['basic', t(lang, 'trCatBasic')],
+                      ['camera', t(lang, 'trCatCamera')],
+                      ['light', t(lang, 'trCatLight')],
+                      ['blur', t(lang, 'trCatBlur')],
+                    ] as const
+                  ).map(([id, label]) => (
                     <button
-                      key={tr.id}
+                      key={id}
                       type="button"
-                      onClick={() => onApplyTransition(tr.id)}
-                      className={`p-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
-                        active
-                          ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
-                          : 'bg-[#1a1e28] border-white/10 text-neutral-200'
+                      onClick={() => setTransitionCat(id)}
+                      className={`min-h-[34px] px-3 rounded-xl text-[11px] font-semibold cursor-pointer border whitespace-nowrap shrink-0 transition-colors ${
+                        transitionCat === id
+                          ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
+                          : 'bg-[#1a1e28] border-white/10 text-neutral-300'
                       }`}
                     >
-                      <TransitionPreviewThumb type={tr.id} active={active} />
-                      <span className="text-[11px] font-medium text-center leading-tight line-clamp-1">
-                        {t(lang, tr.labelKey)}
-                      </span>
+                      {label}
                     </button>
-                  );
-                })}
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                  {visibleTransitions.map((tr) => {
+                    const active = activeVisualClip?.transitionIn === tr.id;
+                    return (
+                      <button
+                        key={tr.id}
+                        type="button"
+                        onClick={() => onApplyTransition(tr.id)}
+                        className={`p-2 rounded-2xl border flex flex-col items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-transform ${
+                          active
+                            ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957]'
+                            : 'bg-[#1a1e28] border-white/10 text-neutral-200'
+                        }`}
+                      >
+                        <TransitionPreviewThumb type={tr.id} active={active} />
+                        <span className="text-[11px] font-medium text-center leading-tight line-clamp-1">
+                          {t(lang, tr.labelKey)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {sheet === 'animations' && (
             activeVisualClip ? (
@@ -1811,12 +1993,12 @@ export function MobileBottomSheet({
                 {(
                   [
                     ['all', `${t(lang, 'stickerCatAll')} (${STICKER_PRESETS.length})`],
-                    ['emojis', t(lang, 'stickerCatEmojis')],
-                    ['social', t(lang, 'stickerCatSocial')],
-                    ['editing', t(lang, 'stickerCatEditing')],
+                    ['trending', t(lang, 'stickerCatTrending')],
                     ['arrows', t(lang, 'stickerCatArrows')],
-                    ['reactions', t(lang, 'stickerCatReactions')],
-                    ['fx', t(lang, 'stickerCatFx')],
+                    ['social', t(lang, 'stickerCatSocial')],
+                    ['badges', t(lang, 'stickerCatBadges')],
+                    ['emojis', t(lang, 'stickerCatEmojis')],
+                    ['frames', t(lang, 'stickerCatFrames')],
                   ] as const
                 ).map(([id, label]) => (
                   <button

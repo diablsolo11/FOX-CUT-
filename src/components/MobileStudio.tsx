@@ -127,6 +127,7 @@ interface MobileStudioProps {
   onAddTimelineEffect?: (effectId: string, intensity?: number) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
+  onApplyTransitionToAll?: (transition: TransitionType, duration: number) => void;
   onChangeTransitionDuration: (duration: number) => void;
   onChangeAspectRatio: (ar: AspectRatio) => void;
   onChangeFps: (fps: 30 | 60) => void;
@@ -204,6 +205,7 @@ export function MobileStudio({
   onAddTimelineEffect,
   onApplyFilter,
   onApplyTransition,
+  onApplyTransitionToAll,
   onChangeTransitionDuration,
   onChangeAspectRatio,
   onChangeFps,
@@ -1285,6 +1287,10 @@ export function MobileStudio({
                   renderToolBtn('vol', t(lang, 'capVolume'), <Volume2 className="w-5 h-5" />, () =>
                     setActiveSheet('volume')
                   )}
+                {selectedClip.kind === 'video' &&
+                  renderToolBtn('clip-cap', t(lang, 'capAutoCaptions'), <Captions className="w-5 h-5 text-[#22d3ee]" />, () =>
+                    setActiveSheet('captions')
+                  )}
                 {renderToolBtn('anim', t(lang, 'capAnimations'), <Activity className="w-5 h-5" />, () =>
                   setActiveSheet('animations')
                 )}
@@ -1642,6 +1648,11 @@ export function MobileStudio({
         }}
         onApplyFilter={onApplyFilter}
         onApplyTransition={onApplyTransition}
+        onApplyTransitionToAll={(tr, dur) => {
+          onApplyTransitionToAll?.(tr, dur);
+          showToast(t(lang, 'appliedToAllCutsToast'));
+        }}
+        onSwitchSheet={(nextSheet) => setActiveSheet(nextSheet)}
         onChangeTransitionDuration={onChangeTransitionDuration}
         onChangeAspectRatio={onChangeAspectRatio}
         onChangeFps={onChangeFps}

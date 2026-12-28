@@ -77,13 +77,17 @@ export function TransitionPreviewThumb({
         </div>
       )}
 
-      {/* Special flash overlay for fade-black / fade-white / flash-red */}
-      {(type === 'fade-black' || type === 'fade-white' || type === 'flash-red') && (
+      {/* Special flash overlay for fade-black / fade-white / flash / flash-red */}
+      {(type === 'fade-black' || type === 'fade-white' || type === 'flash' || type === 'flash-red') && (
         <div
           className={`pointer-events-none absolute inset-0 tr-flash-${type}`}
           style={{
             backgroundColor:
-              type === 'fade-black' ? '#000000' : type === 'fade-white' ? '#ffffff' : '#e63946',
+              type === 'fade-black'
+                ? '#000000'
+                : type === 'fade-white' || type === 'flash'
+                ? '#ffffff'
+                : '#e63946',
           }}
         />
       )}
@@ -117,6 +121,86 @@ export function StickerIcon({
   className?: string;
 }) {
   switch (type) {
+    case 'yt-subscribe':
+      return (
+        <svg viewBox="0 0 36 20" className="w-8 h-5">
+          <rect x="1" y="2" width="34" height="16" rx="8" fill="#ef4444" stroke="rgba(255,255,255,0.45)" strokeWidth="1" />
+          <circle cx="9.5" cy="10" r="4.5" fill="#ffffff" />
+          <path d="M8.4 7.8l3.5 2.2-3.5 2.2V7.8z" fill="#ef4444" />
+          <text x="23" y="12.2" textAnchor="middle" fill="#ffffff" fontSize="5.4" fontWeight="900" fontFamily="sans-serif">SUB</text>
+        </svg>
+      );
+    case 'tiktok-follow':
+      return (
+        <svg viewBox="0 0 36 20" className="w-8 h-5">
+          <rect x="1.5" y="2" width="32" height="15" rx="7.5" fill="#22d3ee" />
+          <rect x="3" y="3" width="32" height="15" rx="7.5" fill="#f43f5e" />
+          <rect x="2.2" y="2.5" width="32" height="15" rx="7.5" fill="#0d0e12" />
+          <text x="18.2" y="12.2" textAnchor="middle" fill="#ffffff" fontSize="5.4" fontWeight="900" fontFamily="sans-serif">FOLLOW+</text>
+        </svg>
+      );
+    case 'badge-new':
+      return (
+        <svg viewBox="0 0 36 20" className="w-8 h-5">
+          <g transform="rotate(-6 18 10)">
+            <rect x="3" y="3" width="30" height="14" rx="4" fill="#f43f5e" stroke="#ffffff" strokeWidth="1.2" />
+            <text x="18" y="12.4" textAnchor="middle" fill="#ffffff" fontSize="6.5" fontWeight="900" fontFamily="sans-serif">NEW</text>
+          </g>
+        </svg>
+      );
+    case 'badge-trending':
+      return (
+        <svg viewBox="0 0 36 20" className="w-8 h-5">
+          <g transform="rotate(-5 18 10)">
+            <rect x="3" y="3" width="30" height="14" rx="4" fill="#f97316" stroke="#ffffff" strokeWidth="1.2" />
+            <text x="18" y="12.4" textAnchor="middle" fill="#ffffff" fontSize="6" fontWeight="900" fontFamily="sans-serif">HOT #1</text>
+          </g>
+        </svg>
+      );
+    case 'badge-wait':
+      return (
+        <svg viewBox="0 0 38 20" className="w-8 h-5">
+          <rect x="2" y="3" width="34" height="14" rx="3.5" fill="#facc15" stroke="#09090b" strokeWidth="1.3" />
+          <text x="19" y="12.2" textAnchor="middle" fill="#09090b" fontSize="5.2" fontWeight="900" fontFamily="sans-serif">WAIT...</text>
+        </svg>
+      );
+    case 'glow-arrow':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M3 17c3-7 8-10 17-7" stroke={color} strokeWidth="3.2" strokeLinecap="round" opacity="0.55" />
+          <path d="M3 17c3-7 8-10 17-7M15 6l5 4-4.5 4.5" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case 'speech-bubble':
+      return (
+        <svg viewBox="0 0 24 24" className={className}>
+          <path d="M4 5h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 3.5V17H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z" fill="#ffffff" stroke="#18181b" strokeWidth="1.3" />
+          <circle cx="8.5" cy="11" r="1.2" fill="#f24957" />
+          <circle cx="12" cy="11" r="1.2" fill="#f24957" />
+          <circle cx="15.5" cy="11" r="1.2" fill="#f24957" />
+        </svg>
+      );
+    case 'neon-frame':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="2.5" y="3.5" width="19" height="17" rx="3" stroke="#22d3ee" strokeWidth="2" />
+          <rect x="4.5" y="5.5" width="15" height="13" rx="2" stroke="#f43f5e" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'cinema-frame':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className={className}>
+          <path d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4" stroke="#ffffff" strokeWidth="2" strokeLinecap="round" />
+          <circle cx="7.5" cy="7.5" r="1.8" fill="#ef4444" />
+        </svg>
+      );
+    case 'polaroid-frame':
+      return (
+        <svg viewBox="0 0 24 24" fill="none" className={className}>
+          <rect x="3" y="2.5" width="18" height="19" rx="1.5" fill="#f8fafc" />
+          <rect x="5" y="4.5" width="14" height="12" rx="0.8" fill="#18181b" />
+        </svg>
+      );
     case 'emoji-fire':
       return <span className="text-xl leading-none select-none">🔥</span>;
     case 'emoji-love':

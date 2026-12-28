@@ -10,7 +10,7 @@ import {
   TimelineClip,
 } from '../types/editor';
 import { ensureOfflineArabicFontsLoaded } from './arabicFonts';
-import { drawStickerOverlay, drawTextOverlay, MediaCache } from './canvasRenderer';
+import { drawStickerOverlay, drawTextOverlay, MediaCache, scaleFilterCss } from './canvasRenderer';
 import { getCanvasDimensions, getProjectDuration } from './mediaUtils';
 
 const FILTER_MAP = new Map(FILTER_PRESETS.map((f) => [f.id, f]));
@@ -344,11 +344,15 @@ export async function prepareExportTextOverlays(
     };
 
     if (c.kind === 'video' || c.kind === 'image') {
+      const intensity = Math.round(Math.max(0, Math.min(100, c.filterIntensity ?? 100)));
       base.filterId = c.filterId || 'none';
-      if (preset && preset.cssFilter !== 'none') {
-        base.filterCss = preset.cssFilter;
+      base.filterIntensity = intensity;
+      if (preset && preset.cssFilter !== 'none' && intensity > 0) {
+        base.filterCss = scaleFilterCss(preset.cssFilter, intensity);
         if (preset.tintColor) base.tintColor = preset.tintColor;
-        if (preset.tintAlpha) base.tintAlpha = preset.tintAlpha;
+        if (preset.tintAlpha) {
+          base.tintAlpha = Number((preset.tintAlpha * (intensity / 100)).toFixed(3));
+        }
       }
       base.adjustments = {
         brightness: c.adjustments.brightness || 0,

@@ -360,17 +360,34 @@ body {
   100% { opacity: 0; }
 }
 
+@keyframes trPush {
+  0%, 15% { transform: translateX(100%) scale(0.92); filter: blur(2px); }
+  52%, 85% { transform: translateX(0%) scale(1); filter: blur(0px); }
+  100% { transform: translateX(100%) scale(0.92); filter: blur(2px); }
+}
+@keyframes trShake {
+  0%, 18% { opacity: 0; transform: translate(0, 0) rotate(0deg); }
+  28% { opacity: 0.75; transform: translate(-5px, 2px) rotate(-4deg) scale(1.06); }
+  36% { opacity: 0.9; transform: translate(5px, -3px) rotate(4deg) scale(1.08); }
+  44% { opacity: 1; transform: translate(-3px, 2px) rotate(-2deg) scale(1.04); }
+  54%, 85% { opacity: 1; transform: translate(0, 0) rotate(0deg) scale(1); }
+  100% { opacity: 0; }
+}
+
 .tr-prev-crossfade { animation: trCrossfade 2.4s ease-in-out infinite; }
 .tr-prev-fade-black,
 .tr-prev-fade-white,
+.tr-prev-flash,
 .tr-prev-flash-red { animation: trHardSwap 2.4s ease-in-out infinite; }
 .tr-flash-fade-black,
 .tr-flash-fade-white,
+.tr-flash-flash,
 .tr-flash-flash-red { animation: trFlashPeak 2.4s ease-in-out infinite; }
 .tr-prev-slide-left { animation: trSlideLeft 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 .tr-prev-slide-right { animation: trSlideRight 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 .tr-prev-slide-up { animation: trSlideUp 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 .tr-prev-slide-down { animation: trSlideDown 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.tr-prev-push { animation: trPush 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
 .tr-prev-zoom-in { animation: trZoomIn 2.4s ease-in-out infinite; }
 .tr-prev-zoom-out { animation: trZoomOut 2.4s ease-in-out infinite; }
 .tr-prev-wipe-right { animation: trWipeRight 2.4s ease-in-out infinite; }
@@ -384,6 +401,7 @@ body {
 .tr-prev-blinds-strip { animation: trBlindsStrip 2.4s ease-in-out infinite; }
 .tr-prev-blur-dissolve { animation: trBlurDissolve 2.4s ease-in-out infinite; }
 .tr-prev-spin { animation: trSpin 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite; }
+.tr-prev-shake { animation: trShake 2.2s ease-in-out infinite; }
 .tr-prev-glitch { animation: trGlitch 2.2s linear infinite; }
 
 /* Mini animated text preview badges */

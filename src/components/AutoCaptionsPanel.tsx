@@ -3,20 +3,37 @@ import {
   AlertCircle,
   CheckCircle2,
   Download,
+  Eye,
+  EyeOff,
   Film,
+  Globe,
   HardDrive,
+  KeyRound,
   Languages,
+  Layers,
   Loader2,
   Mic,
   Music,
   Plus,
+  Server,
   Sparkles,
   Square,
   Trash2,
   Upload,
   WifiOff,
+  X,
 } from 'lucide-react';
-import { formatShortTime } from '../engine/mediaUtils';
+import {
+  CaptionProviderConfig,
+  CaptionProviderId,
+  CaptionTargetLanguage,
+  hasSavedProviderCredential,
+  isRtlCaptionOutput,
+  loadCaptionProviderConfig,
+  runCaptionProvider,
+  saveCaptionProviderConfig,
+  translateSegmentsWithProvider,
+} from '../engine/captionProviders';
 import {
   BackgroundDownloadState,
   LocalTranscribeProgress,
@@ -27,26 +44,36 @@ import {
   isOfflineSpeechModelCached,
   preloadOfflineSpeechModel,
   subscribeBackgroundDownload,
-  transcribeAudioOnDevice,
 } from '../engine/localTranscriber';
+import { formatShortTime } from '../engine/mediaUtils';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import {
   ExtractedVideoAudio,
-  alignTranscriptToSpeechRegions,
   encodePcmToAudioPayload,
   extractAudioFromBlob,
   extractAudioFromFile,
   extractAudioFromMediaUrl,
+  extractTimelineAudioMix,
 } from '../engine/videoAudioExtractor';
 import { t } from '../i18n/translations';
 import { Language, TimelineClip } from '../types/editor';
 
-export type CaptionStyleId = 'reels' | 'cinema' | 'redfox';
+export type CaptionStyleId =
+  | 'reels'
+  | 'outline-bold'
+  | 'pill-dark'
+  | 'redfox-pill'
+  | 'shadow-clean'
+  | 'gold-shadow'
+  | 'glass-rtl'
+  | 'cinema'
+  | 'redfox';
 
 export interface CaptionSegment {
   text: string;
   duration: number;
   start?: number;
+  direction?: 'rtl' | 'ltr';
 }
 
 interface AutoCaptionsPanelProps {
@@ -59,16 +86,117 @@ interface AutoCaptionsPanelProps {
   compact?: boolean;
 }
 
+const FULL_TIMELINE_ID = '__FULL_TIMELINE__';
+
 const SPEECH_LANGS = [
   { code: 'auto', labelAr: 'تلقائي (الكل)', labelEn: 'Auto Detect' },
-  { code: 'ar-DZ', labelAr: 'العربية (الجزائر)', labelEn: 'Arabic (DZ)' },
+  { code: 'ar-DZ', labelAr: 'جزائرية / مغاربية', labelEn: 'Algerian / Darija' },
   { code: 'ar-SA', labelAr: 'العربية (الفصحى)', labelEn: 'Arabic (MSA)' },
   { code: 'ar-EG', labelAr: 'العربية (مصر)', labelEn: 'Arabic (EG)' },
-  { code: 'en-US', labelAr: 'English (US)', labelEn: 'English (US)' },
+  { code: 'en-US', labelAr: 'English', labelEn: 'English' },
   { code: 'fr-FR', labelAr: 'Français', labelEn: 'Français' },
+  { code: 'es-ES', labelAr: 'Español', labelEn: 'Español' },
+  { code: 'tr-TR', labelAr: 'Türkçe', labelEn: 'Türkçe' },
 ];
 
-function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): CaptionSegment[] {
+const TARGET_LANGS: { code: CaptionTargetLanguage; labelAr: string; labelEn: string }[] = [
+  { code: 'none', labelAr: 'بدون ترجمة', labelEn: 'Same Language' },
+  { code: 'ar', labelAr: 'العربية', labelEn: 'Arabic' },
+  { code: 'ar-DZ', labelAr: 'الدارجة الجزائرية', labelEn: 'Algerian Arabic' },
+  { code: 'en', labelAr: 'الإنجليزية', labelEn: 'English' },
+  { code: 'fr', labelAr: 'الفرنسية', labelEn: 'French' },
+  { code: 'es', labelAr: 'الإسبانية', labelEn: 'Spanish' },
+  { code: 'tr', labelAr: 'التركية', labelEn: 'Turkish' },
+  { code: 'de', labelAr: 'الألمانية', labelEn: 'German' },
+];
+
+const CAPTION_STYLE_CARDS: {
+  id: CaptionStyleId;
+  labelAr: string;
+  labelEn: string;
+  sampleAr: string;
+  sampleEn: string;
+  bg: string;
+  color: string;
+  border?: string;
+  shadow?: string;
+}[] = [
+  {
+    id: 'reels',
+    labelAr: 'ستايل ريلز',
+    labelEn: 'Reels Pop',
+    sampleAr: 'ريلز بارز',
+    sampleEn: 'REELS POP',
+    bg: 'rgba(11,10,14,0.88)',
+    color: '#fef08a',
+    border: '1px solid rgba(254,240,138,0.35)',
+  },
+  {
+    id: 'outline-bold',
+    labelAr: 'أبيض بحد أسود',
+    labelEn: 'Bold Stroke',
+    sampleAr: 'خط عريض',
+    sampleEn: 'BOLD TEXT',
+    bg: 'rgba(255,255,255,0.06)',
+    color: '#ffffff',
+    shadow: '0 2px 0 #000, 0 -1px 0 #000, 1px 0 0 #000, -1px 0 0 #000',
+  },
+  {
+    id: 'pill-dark',
+    labelAr: 'كبسولة داكنة',
+    labelEn: 'Dark Pill',
+    sampleAr: 'ترجمة ناعمة',
+    sampleEn: 'Dark Pill',
+    bg: 'rgba(9,11,16,0.86)',
+    color: '#ffffff',
+    border: '1px solid rgba(255,255,255,0.14)',
+  },
+  {
+    id: 'redfox-pill',
+    labelAr: 'كبسولة حمراء',
+    labelEn: 'RED FOX Pill',
+    sampleAr: 'أحمر مميز',
+    sampleEn: 'RED FOX',
+    bg: 'rgba(217,43,58,0.92)',
+    color: '#ffffff',
+  },
+  {
+    id: 'shadow-clean',
+    labelAr: 'ظل سينمائي',
+    labelEn: 'Clean Shadow',
+    sampleAr: 'ظل احترافي',
+    sampleEn: 'Clean Sub',
+    bg: 'rgba(255,255,255,0.04)',
+    color: '#ffffff',
+    shadow: '0 3px 10px rgba(0,0,0,0.95)',
+  },
+  {
+    id: 'gold-shadow',
+    labelAr: 'ذهبي فاخر',
+    labelEn: 'Gold Cinema',
+    sampleAr: 'ذهبي فاخر',
+    sampleEn: 'GOLD SUB',
+    bg: 'rgba(20,14,4,0.72)',
+    color: '#fbbf24',
+    border: '1px solid rgba(251,191,36,0.32)',
+  },
+  {
+    id: 'glass-rtl',
+    labelAr: 'زجاجي شفاف',
+    labelEn: 'Glass Pill',
+    sampleAr: 'زجاجي شفاف',
+    sampleEn: 'Glass Pill',
+    bg: 'rgba(31,41,55,0.62)',
+    color: '#ffffff',
+    border: '1px solid rgba(255,255,255,0.2)',
+  },
+];
+
+function splitTranscriptIntoCaptions(
+  rawText: string,
+  baseStart?: number,
+  direction?: 'rtl' | 'ltr'
+): CaptionSegment[] {
   const cleaned = rawText.replace(/\s+/g, ' ').trim();
   if (!cleaned) return [];
 
@@ -88,8 +216,8 @@ function splitTranscriptIntoCaptions(rawText: string, baseStart?: number): Capti
       const duration = Number(Math.max(1.1, Math.min(3.6, wordCount * 0.5 + 0.55)).toFixed(2));
       segments.push(
         baseStart !== undefined
-          ? { text: chunk, start: Number(cursor.toFixed(2)), duration }
-          : { text: chunk, duration }
+          ? { text: chunk, start: Number(cursor.toFixed(2)), duration, direction }
+          : { text: chunk, duration, direction }
       );
       cursor += duration + 0.08;
     }
@@ -128,10 +256,29 @@ export function AutoCaptionsPanel({
     [clips]
   );
 
+  const [providerCfg, setProviderCfg] = useState<CaptionProviderConfig>(() =>
+    loadCaptionProviderConfig()
+  );
+  const [showKeyModal, setShowKeyModal] = useState(false);
+  const [modalProviderDraft, setModalProviderDraft] = useState<CaptionProviderId>(
+    () => loadCaptionProviderConfig().provider
+  );
+  const [geminiKeyDraft, setGeminiKeyDraft] = useState(
+    () => loadCaptionProviderConfig().geminiApiKey
+  );
+  const [serverUrlDraft, setServerUrlDraft] = useState(
+    () => loadCaptionProviderConfig().customServerUrl
+  );
+  const [customTokenDraft, setCustomTokenDraft] = useState(
+    () => loadCaptionProviderConfig().customApiKey || ''
+  );
+  const [showGeminiKeyPlain, setShowGeminiKeyPlain] = useState(false);
+
   const [mode, setMode] = useState<'video' | 'mic'>(() =>
     transcribableClips.length > 0 ? 'video' : 'mic'
   );
   const [speechLang, setSpeechLang] = useState<string>('auto');
+  const [targetLang, setTargetLang] = useState<CaptionTargetLanguage>('none');
   const [modelTier, setModelTier] = useState<OfflineModelTier>('lite');
   const [offlineCached, setOfflineCached] = useState<{ pro: boolean; lite: boolean }>({
     pro: false,
@@ -149,11 +296,13 @@ export function AutoCaptionsPanel({
   const [includeMicAudio, setIncludeMicAudio] = useState<boolean>(true);
 
   const [targetClipId, setTargetClipId] = useState<string>('');
-  const [phase, setPhase] = useState<'idle' | 'extracting' | 'transcribing'>('idle');
+  const [phase, setPhase] = useState<'idle' | 'extracting' | 'transcribing' | 'translating'>('idle');
   const [localProgress, setLocalProgress] = useState<LocalTranscribeProgress | null>(null);
   const [captionSegments, setCaptionSegments] = useState<CaptionSegment[]>([]);
   const [manualText, setManualText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [showOfflineFallbackCta, setShowOfflineFallbackCta] = useState(false);
+  const [showMissingKeyCta, setShowMissingKeyCta] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const directFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -174,6 +323,50 @@ export function AutoCaptionsPanel({
   const timerIntervalRef = useRef<number>(0);
   const recordStartTimeRef = useRef<number>(0);
   const recordTimelineAnchorRef = useRef<number>(0);
+
+  const updateProvider = (nextProvider: CaptionProviderId) => {
+    const next = { ...providerCfg, provider: nextProvider };
+    setProviderCfg(next);
+    saveCaptionProviderConfig(next);
+    setErrorMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
+  };
+
+  const openProviderKeyModal = () => {
+    setModalProviderDraft(providerCfg.provider);
+    setGeminiKeyDraft(providerCfg.geminiApiKey);
+    setServerUrlDraft(providerCfg.customServerUrl);
+    setCustomTokenDraft(providerCfg.customApiKey || '');
+    setShowKeyModal(true);
+  };
+
+  const handleSaveProviderModal = () => {
+    const next: CaptionProviderConfig = {
+      provider: modalProviderDraft,
+      geminiApiKey: geminiKeyDraft.trim(),
+      customServerUrl: serverUrlDraft.trim(),
+      customApiKey: customTokenDraft.trim(),
+    };
+    setProviderCfg(next);
+    saveCaptionProviderConfig(next);
+    setShowKeyModal(false);
+    setErrorMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
+  };
+
+  const handleClearKeys = () => {
+    setGeminiKeyDraft('');
+    setCustomTokenDraft('');
+    const next: CaptionProviderConfig = {
+      ...providerCfg,
+      geminiApiKey: '',
+      customApiKey: '',
+    };
+    setProviderCfg(next);
+    saveCaptionProviderConfig(next);
+  };
 
   // Check which offline Whisper speech models are already cached on the phone & stay synced with background downloads
   useEffect(() => {
@@ -207,15 +400,22 @@ export function AutoCaptionsPanel({
     };
   }, []);
 
-  // Keep default target video/audio clip synced
+  // Keep default target video/audio clip (or Full Timeline Mix when multiple clips exist) synced
   useEffect(() => {
+    if (targetClipId === FULL_TIMELINE_ID && transcribableClips.length > 0) {
+      return;
+    }
     if (selectedClip && transcribableClips.some((c) => c.id === selectedClip.id)) {
       setTargetClipId(selectedClip.id);
       return;
     }
     if (!transcribableClips.some((c) => c.id === targetClipId)) {
-      const firstVideo = transcribableClips.find((c) => c.kind === 'video');
-      setTargetClipId(firstVideo?.id || transcribableClips[0]?.id || '');
+      if (transcribableClips.length > 1) {
+        setTargetClipId(FULL_TIMELINE_ID);
+      } else {
+        const firstVideo = transcribableClips.find((c) => c.kind === 'video');
+        setTargetClipId(firstVideo?.id || transcribableClips[0]?.id || '');
+      }
     }
   }, [selectedClip, transcribableClips, targetClipId]);
 
@@ -270,95 +470,122 @@ export function AutoCaptionsPanel({
     }
   };
 
-  // 100% On-Device Offline-First Transcription (works inside standalone Android APK with ZERO server!)
-  const runOfflineTranscription = async (
+  const mapErrorToMessage = (err: unknown) => {
+    const code = err instanceof Error ? err.message : '';
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
+    if (code === 'NO_AUDIO_TRACK') {
+      setErrorMsg(t(lang, 'captionsNoAudioTrack'));
+    } else if (code === 'SILENT_AUDIO') {
+      setErrorMsg(t(lang, 'captionsSilentAudio'));
+    } else if (code === 'NO_INTERNET') {
+      setErrorMsg(t(lang, 'captionsNoInternetErr'));
+      setShowOfflineFallbackCta(true);
+    } else if (code === 'MISSING_API_KEY') {
+      setErrorMsg(t(lang, 'captionsMissingKeyErr'));
+      setShowMissingKeyCta(true);
+      setShowOfflineFallbackCta(true);
+    } else if (code === 'INVALID_API_KEY') {
+      setErrorMsg(t(lang, 'captionsInvalidKeyErr'));
+      setShowMissingKeyCta(true);
+    } else if (code === 'RATE_LIMIT') {
+      setErrorMsg(t(lang, 'captionsRateLimitErr'));
+      setShowOfflineFallbackCta(true);
+    } else if (code === 'INVALID_JSON_RESPONSE') {
+      setErrorMsg(t(lang, 'captionsInvalidJsonErr'));
+    } else if (code === 'CLOUD_REQUIRES_ENDPOINT') {
+      setErrorMsg(t(lang, 'captionsApkCloudErr'));
+      setShowMissingKeyCta(true);
+      setShowOfflineFallbackCta(true);
+    } else if (code === 'MISSING_CUSTOM_ENDPOINT') {
+      setErrorMsg(t(lang, 'captionsMissingEndpointErr'));
+      setShowMissingKeyCta(true);
+    } else if (providerCfg.provider === 'offline_whisper' && !offlineCached[modelTier]) {
+      setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
+    } else {
+      setErrorMsg(t(lang, 'captionsTranscribeError'));
+      if (providerCfg.provider !== 'offline_whisper') {
+        setShowOfflineFallbackCta(true);
+      }
+    }
+  };
+
+  // Unified pluggable BYOK Transcription + Optional Translation pipeline
+  const runTranscriptionPipeline = async (
     extracted: ExtractedVideoAudio,
     timelineOffsetStart: number,
     voiceBlobToAttach?: Blob | null
   ) => {
-    if (!extracted.pcm16k || extracted.pcm16k.length === 0) {
-      throw new Error('NO_AUDIO_TRACK');
-    }
-
     setPhase('transcribing');
-    setLocalProgress({ stage: 'loading', progress: 4 });
+    setLocalProgress({ stage: 'transcribing', progress: 12 });
 
-    const localRes = await transcribeAudioOnDevice(
-      extracted.pcm16k,
-      extracted.durationSec,
-      speechLang,
+    const res = await runCaptionProvider(providerCfg, {
+      extracted,
+      sourceLanguage: speechLang,
+      targetLanguage: targetLang,
       timelineOffsetStart,
-      modelTier,
-      (prog) => setLocalProgress(prog)
-    );
+      offlineTier: modelTier,
+      onProgress: (prog) => setLocalProgress(prog),
+    });
 
-    setOfflineCached((prev) => ({ ...prev, [modelTier]: true }));
+    if (res.providerUsed === 'offline_whisper') {
+      setOfflineCached((prev) => ({ ...prev, [modelTier]: true }));
+    }
     setLocalProgress(null);
 
-    let finalSegments: CaptionSegment[] = [];
-    if (localRes.segments.length > 0) {
-      finalSegments = enforceNonOverlappingSegments(localRes.segments, 0.18, 0.02);
-    } else if (localRes.transcript && localRes.transcript.trim()) {
-      finalSegments = enforceNonOverlappingSegments(
-        alignTranscriptToSpeechRegions(
-          localRes.transcript,
-          extracted.speechRegions,
-          extracted.durationSec,
-          timelineOffsetStart,
-          3
-        ),
-        0.18,
-        0.02
-      );
-    }
-
-    if (finalSegments.length === 0) {
+    if (res.segments.length === 0) {
       setErrorMsg(t(lang, 'captionsNoSpeechFound'));
       setCaptionSegments([]);
       return;
     }
 
-    setCaptionSegments(finalSegments);
-    setManualText(finalSegments.map((s) => s.text).join(' '));
+    const effectiveTarget: CaptionTargetLanguage = res.translated ? targetLang : 'none';
+    const taggedSegments: CaptionSegment[] = res.segments.map((seg) => ({
+      ...seg,
+      direction: isRtlCaptionOutput(effectiveTarget, speechLang, seg.text) ? 'rtl' : 'ltr',
+    }));
+
+    setCaptionSegments(taggedSegments);
+    setManualText(taggedSegments.map((s) => s.text).join(' '));
+
+    if (res.warningCode === 'TRANSLATE_OFFLINE_FALLBACK') {
+      setErrorMsg(t(lang, 'captionsTranslateOfflineWarn'));
+    }
 
     if (autoApply) {
       if (voiceBlobToAttach && includeMicAudio && onAddRecordedAudio) {
         onAddRecordedAudio(voiceBlobToAttach);
         setPendingVoiceBlob(null);
       }
-      onAddCaptions(finalSegments, captionStyle);
+      onAddCaptions(taggedSegments, captionStyle);
       setStatusMsg(t(lang, 'captionsAddedSuccess'));
     }
   };
 
   const handleTranscribeTimelineClip = async () => {
-    const clip = transcribableClips.find((c) => c.id === targetClipId);
-    if (!clip || !clip.src) return;
-
     setErrorMsg('');
     setStatusMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
     setLocalProgress(null);
     setPhase('extracting');
 
     try {
-      const extracted = await extractAudioFromMediaUrl(clip.src, {
-        trimStart: clip.trimStart,
-        duration: clip.duration,
-        speed: clip.speed,
-      });
-
-      await runOfflineTranscription(extracted, clip.start);
-    } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'NO_AUDIO_TRACK') {
-        setErrorMsg(t(lang, 'captionsNoAudioTrack'));
-      } else if (code === 'SILENT_AUDIO') {
-        setErrorMsg(t(lang, 'captionsSilentAudio'));
-      } else if (!offlineCached[modelTier]) {
-        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
+      if (targetClipId === FULL_TIMELINE_ID) {
+        const { audio, timelineOffsetStart } = await extractTimelineAudioMix(transcribableClips);
+        await runTranscriptionPipeline(audio, timelineOffsetStart);
       } else {
-        setErrorMsg(t(lang, 'captionsTranscribeError'));
+        const clip = transcribableClips.find((c) => c.id === targetClipId);
+        if (!clip || !clip.src) return;
+        const extracted = await extractAudioFromMediaUrl(clip.src, {
+          trimStart: clip.trimStart,
+          duration: clip.duration,
+          speed: clip.speed,
+        });
+        await runTranscriptionPipeline(extracted, clip.start);
       }
+    } catch (err) {
+      mapErrorToMessage(err);
     } finally {
       setPhase('idle');
       setLocalProgress(null);
@@ -369,32 +596,63 @@ export function AutoCaptionsPanel({
     if (!file) return;
     setErrorMsg('');
     setStatusMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
     setLocalProgress(null);
     setPhase('extracting');
 
     try {
       const extracted = await extractAudioFromFile(file);
-      await runOfflineTranscription(extracted, 0);
+      await runTranscriptionPipeline(extracted, 0);
     } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'NO_AUDIO_TRACK') {
-        setErrorMsg(t(lang, 'captionsNoAudioTrack'));
-      } else if (code === 'SILENT_AUDIO') {
-        setErrorMsg(t(lang, 'captionsSilentAudio'));
-      } else if (!offlineCached[modelTier]) {
-        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
-      } else {
-        setErrorMsg(t(lang, 'captionsTranscribeError'));
-      }
+      mapErrorToMessage(err);
     } finally {
       setPhase('idle');
       setLocalProgress(null);
     }
   };
 
+  const handleTranslateExistingSegments = async () => {
+    if (targetLang === 'none' || captionSegments.length === 0) return;
+    setErrorMsg('');
+    setStatusMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
+    setPhase('translating');
+
+    try {
+      const normalized = captionSegments.map((s, idx) => ({
+        text: s.text,
+        start: s.start ?? idx * 2,
+        duration: s.duration,
+      }));
+      const translated = await translateSegmentsWithProvider(
+        normalized,
+        targetLang,
+        providerCfg
+      );
+      const tagged: CaptionSegment[] = translated.map((seg) => ({
+        ...seg,
+        direction: isRtlCaptionOutput(targetLang, speechLang, seg.text) ? 'rtl' : 'ltr',
+      }));
+      setCaptionSegments(tagged);
+      setManualText(tagged.map((s) => s.text).join(' '));
+      if (autoApply) {
+        onAddCaptions(tagged, captionStyle);
+        setStatusMsg(t(lang, 'captionsAddedSuccess'));
+      }
+    } catch (err) {
+      mapErrorToMessage(err);
+    } finally {
+      setPhase('idle');
+    }
+  };
+
   const startMicRecording = async () => {
     setErrorMsg('');
     setStatusMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
     setPendingVoiceBlob(null);
     await requestMicrophonePermission();
 
@@ -523,10 +781,12 @@ export function AutoCaptionsPanel({
 
     setErrorMsg('');
     setStatusMsg('');
+    setShowOfflineFallbackCta(false);
+    setShowMissingKeyCta(false);
     setPhase('extracting');
 
     try {
-      let extracted;
+      let extracted: ExtractedVideoAudio;
       const totalPcmSamples = pcmChunks.reduce((sum, c) => sum + c.length, 0);
       if (totalPcmSamples >= Math.floor(pcmRate * 0.35)) {
         const merged = new Float32Array(totalPcmSamples);
@@ -552,16 +812,9 @@ export function AutoCaptionsPanel({
         setPendingVoiceBlob(recordedBlob);
       }
 
-      await runOfflineTranscription(extracted, anchorTime, recordedBlob);
+      await runTranscriptionPipeline(extracted, anchorTime, recordedBlob);
     } catch (err) {
-      const code = err instanceof Error ? err.message : '';
-      if (code === 'SILENT_AUDIO') {
-        setErrorMsg(t(lang, 'captionsSilentAudio'));
-      } else if (!offlineCached[modelTier]) {
-        setErrorMsg(t(lang, 'captionsOfflineNeedInternetOnce'));
-      } else {
-        setErrorMsg(t(lang, 'captionsTranscribeError'));
-      }
+      mapErrorToMessage(err);
     } finally {
       setPhase('idle');
       setLocalProgress(null);
@@ -569,7 +822,17 @@ export function AutoCaptionsPanel({
   };
 
   const handleUpdateSegmentText = (idx: number, text: string) => {
-    setCaptionSegments((prev) => prev.map((seg, i) => (i === idx ? { ...seg, text } : seg)));
+    setCaptionSegments((prev) =>
+      prev.map((seg, i) =>
+        i === idx
+          ? {
+              ...seg,
+              text,
+              direction: isRtlCaptionOutput(targetLang, speechLang, text) ? 'rtl' : 'ltr',
+            }
+          : seg
+      )
+    );
   };
 
   const handleRemoveSegment = (idx: number) => {
@@ -578,7 +841,11 @@ export function AutoCaptionsPanel({
 
   const handleApplyCaptions = () => {
     const validTimed = captionSegments.filter((s) => s.text.trim().length > 0);
-    const finalSegments =
+    const defaultDir: 'rtl' | 'ltr' = isRtlCaptionOutput(targetLang, speechLang, manualText)
+      ? 'rtl'
+      : 'ltr';
+
+    const finalSegments: CaptionSegment[] =
       validTimed.length > 0
         ? enforceNonOverlappingSegments(
             validTimed.map((s) => ({
@@ -588,8 +855,12 @@ export function AutoCaptionsPanel({
             })),
             0.18,
             0.02
-          )
-        : splitTranscriptIntoCaptions(manualText, Number(currentTime.toFixed(2)));
+          ).map((s) => ({
+            ...s,
+            direction: isRtlCaptionOutput(targetLang, speechLang, s.text) ? 'rtl' : 'ltr',
+          }))
+        : splitTranscriptIntoCaptions(manualText, Number(currentTime.toFixed(2)), defaultDir);
+
     if (finalSegments.length === 0) return;
 
     if (mode === 'mic' && pendingVoiceBlob && includeMicAudio && onAddRecordedAudio) {
@@ -606,6 +877,13 @@ export function AutoCaptionsPanel({
   const totalReadyCount = validTimedCount > 0 ? validTimedCount : manualPreviewCount;
   const isBusy = phase !== 'idle' || isPreloadingModel;
   const isCurrentTierCached = offlineCached[modelTier];
+  const credentialSaved = hasSavedProviderCredential(providerCfg);
+  const modalCredentialReady =
+    modalProviderDraft === 'gemini_byok'
+      ? geminiKeyDraft.trim().length >= 16
+      : modalProviderDraft === 'custom_endpoint'
+      ? /^https?:\/\//i.test(serverUrlDraft.trim())
+      : true;
 
   return (
     <div className="space-y-3">
@@ -618,68 +896,135 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Offline Speech Library Card (100% On-Device — Zero Server Needed!) */}
+      {/* Pluggable BYOK Provider Switcher + Key Status Badge + Key Settings Modal Trigger */}
       <div className="rounded-2xl bg-[#141720] border border-white/[0.08] p-2.5 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-bold text-neutral-200 flex items-center gap-1.5">
-            <HardDrive className="w-3.5 h-3.5 text-[#f24957]" />
-            <span>{t(lang, 'captionsOfflineLibTitle')}</span>
-          </span>
-          {isCurrentTierCached ? (
-            <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/12 border border-emerald-500/25 px-2 py-0.5 rounded-full flex items-center gap-1">
-              <WifiOff className="w-3 h-3" />
-              <span>{t(lang, 'captionsOfflineReady')}</span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Sparkles className="w-3.5 h-3.5 text-[#f24957] shrink-0" />
+            <span className="text-[11px] font-bold text-neutral-200 truncate">
+              {t(lang, 'captionsProviderLabel')}
             </span>
-          ) : (
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {providerCfg.provider !== 'offline_whisper' && (
+              <span
+                className={`text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                  credentialSaved
+                    ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
+                    : 'bg-amber-500/12 border-amber-500/30 text-amber-300'
+                }`}
+              >
+                {credentialSaved ? t(lang, 'captionsKeySavedBadge') : t(lang, 'captionsKeyMissingBadge')}
+              </span>
+            )}
             <button
               type="button"
               disabled={isBusy || isRecordingMic}
-              onClick={() => void handleDownloadOfflineEngine(modelTier)}
-              className="text-[10px] font-bold text-white bg-[#d92b3a] hover:bg-[#ec3a49] disabled:opacity-50 px-2.5 py-1 rounded-full flex items-center gap-1 cursor-pointer"
+              onClick={openProviderKeyModal}
+              className="text-[10px] font-bold px-2 py-1 rounded-lg border bg-[#0e1015] border-white/12 text-neutral-200 hover:border-[#f24957] flex items-center gap-1 cursor-pointer transition-colors"
             >
-              <Download className="w-3 h-3" />
-              <span>{t(lang, 'captionsDownloadOfflineBtn')}</span>
+              <KeyRound className="w-3 h-3 text-[#f24957]" />
+              <span>{t(lang, 'captionsProviderSettings')}</span>
             </button>
-          )}
+          </div>
         </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <button
-            type="button"
-            disabled={isBusy || isRecordingMic}
-            onClick={() => setModelTier('pro')}
-            className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
-              modelTier === 'pro'
-                ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
-                : 'bg-[#0e1015] border-white/10 text-neutral-400'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span>{t(lang, 'captionsModelPro')}</span>
-              {offlineCached.pro && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
-            </div>
-            <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
-              {t(lang, 'captionsModelProDesc')}
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={isBusy || isRecordingMic}
-            onClick={() => setModelTier('lite')}
-            className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
-              modelTier === 'lite'
-                ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
-                : 'bg-[#0e1015] border-white/10 text-neutral-400'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <span>{t(lang, 'captionsModelLite')}</span>
-              {offlineCached.lite && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
-            </div>
-            <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
-              {t(lang, 'captionsModelLiteDesc')}
-            </span>
-          </button>
+
+        <div className="grid grid-cols-3 gap-1.5">
+          {(
+            [
+              ['gemini_byok', t(lang, 'captionsProviderCloud'), KeyRound],
+              ['custom_endpoint', t(lang, 'captionsProviderCustom'), Server],
+              ['offline_whisper', t(lang, 'captionsProviderOffline'), WifiOff],
+            ] as const
+          ).map(([id, label, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              disabled={isBusy || isRecordingMic}
+              onClick={() => updateProvider(id)}
+              className={`min-h-[38px] px-1.5 py-1.5 rounded-xl border text-[10px] font-bold flex flex-col items-center justify-center gap-1 text-center transition-colors cursor-pointer disabled:opacity-60 ${
+                providerCfg.provider === id || (id === 'gemini_byok' && providerCfg.provider === 'ai_cloud')
+                  ? 'bg-[#d92b3a]/18 border-[#f24957] text-white'
+                  : 'bg-[#0e1015] border-white/10 text-neutral-400 hover:text-neutral-200'
+              }`}
+            >
+              <Icon
+                className={`w-3.5 h-3.5 ${
+                  providerCfg.provider === id || (id === 'gemini_byok' && providerCfg.provider === 'ai_cloud')
+                    ? 'text-[#f24957]'
+                    : 'text-neutral-400'
+                }`}
+              />
+              <span className="leading-tight truncate max-w-full">{label}</span>
+            </button>
+          ))}
         </div>
+
+        {/* Offline Speech Library Card (shown when Offline On-Device provider is active) */}
+        {providerCfg.provider === 'offline_whisper' && (
+          <div className="pt-2 border-t border-white/[0.08] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold text-neutral-300 flex items-center gap-1.5">
+                <HardDrive className="w-3.5 h-3.5 text-[#f24957]" />
+                <span>{t(lang, 'captionsOfflineLibTitle')}</span>
+              </span>
+              {isCurrentTierCached ? (
+                <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/12 border border-emerald-500/25 px-2 py-0.5 rounded-full flex items-center gap-1">
+                  <WifiOff className="w-3 h-3" />
+                  <span>{t(lang, 'captionsOfflineReady')}</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isBusy || isRecordingMic}
+                  onClick={() => void handleDownloadOfflineEngine(modelTier)}
+                  className="text-[10px] font-bold text-white bg-[#d92b3a] hover:bg-[#ec3a49] disabled:opacity-50 px-2.5 py-1 rounded-full flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>{t(lang, 'captionsDownloadOfflineBtn')}</span>
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={isBusy || isRecordingMic}
+                onClick={() => setModelTier('pro')}
+                className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
+                  modelTier === 'pro'
+                    ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
+                    : 'bg-[#0e1015] border-white/10 text-neutral-400'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span>{t(lang, 'captionsModelPro')}</span>
+                  {offlineCached.pro && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
+                </div>
+                <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
+                  {t(lang, 'captionsModelProDesc')}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy || isRecordingMic}
+                onClick={() => setModelTier('lite')}
+                className={`px-2 py-1.5 rounded-xl border text-[10px] font-bold text-start transition-colors cursor-pointer disabled:opacity-60 ${
+                  modelTier === 'lite'
+                    ? 'bg-[#d92b3a]/16 border-[#f24957] text-white'
+                    : 'bg-[#0e1015] border-white/10 text-neutral-400'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span>{t(lang, 'captionsModelLite')}</span>
+                  {offlineCached.lite && <CheckCircle2 className="w-3 h-3 text-emerald-400" />}
+                </div>
+                <span className="text-[9px] text-neutral-400 font-normal block mt-0.5">
+                  {t(lang, 'captionsModelLiteDesc')}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Mode Switch: From Video/Audio vs Record Your Voice */}
@@ -718,20 +1063,20 @@ export function AutoCaptionsPanel({
         </button>
       </div>
 
-      {/* Language selector */}
+      {/* Source Language Selector */}
       <div className="space-y-1.5">
         <label className="text-[11px] font-medium text-neutral-300 flex items-center gap-1.5">
           <Languages className="w-3.5 h-3.5 text-[#f24957]" />
           <span>{t(lang, 'captionsLangLabel')}</span>
         </label>
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
           {SPEECH_LANGS.map((item) => (
             <button
               key={item.code}
               type="button"
               disabled={isRecordingMic || isBusy}
               onClick={() => setSpeechLang(item.code)}
-              className={`min-h-[34px] px-2 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 truncate ${
+              className={`min-h-[32px] px-2 rounded-xl border text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-60 truncate ${
                 speechLang === item.code
                   ? 'bg-[#d92b3a]/18 border-[#f24957] text-[#f24957] font-semibold'
                   : 'bg-[#181b23] border-white/10 text-neutral-300 hover:border-white/25'
@@ -743,33 +1088,72 @@ export function AutoCaptionsPanel({
         </div>
       </div>
 
-      {/* Caption Visual Style Picker */}
+      {/* Translate To Selector */}
+      <div className="space-y-1.5">
+        <label className="text-[11px] font-medium text-neutral-300 flex items-center gap-1.5">
+          <Globe className="w-3.5 h-3.5 text-[#22d3ee]" />
+          <span>{t(lang, 'captionsTranslateToLabel')}</span>
+        </label>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+          {TARGET_LANGS.map((item) => (
+            <button
+              key={item.code}
+              type="button"
+              disabled={isRecordingMic || isBusy}
+              onClick={() => setTargetLang(item.code)}
+              className={`min-h-[32px] px-2 rounded-xl border text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-60 truncate ${
+                targetLang === item.code
+                  ? 'bg-[#22d3ee]/16 border-[#22d3ee] text-[#22d3ee] font-semibold'
+                  : 'bg-[#181b23] border-white/10 text-neutral-300 hover:border-white/25'
+              }`}
+            >
+              {lang === 'ar' ? item.labelAr : item.labelEn}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Caption Visual Style Picker (Reusing Arabic/Latin Text Overlay Presets) */}
       <div className="space-y-1.5">
         <span className="text-[11px] font-medium text-neutral-300 block">
           {t(lang, 'captionsStyleLabel')}
         </span>
-        <div className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              ['reels', t(lang, 'captionsStyleReels')],
-              ['cinema', t(lang, 'captionsStyleCinema')],
-              ['redfox', t(lang, 'captionsStyleRedFox')],
-            ] as [CaptionStyleId, string][]
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              disabled={isRecordingMic || isBusy}
-              onClick={() => setCaptionStyle(id)}
-              className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-medium cursor-pointer disabled:opacity-60 ${
-                captionStyle === id
-                  ? 'bg-[#f24957]/16 border-[#f24957] text-[#f24957] font-semibold'
-                  : 'bg-[#181b23] border-white/10 text-neutral-300'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {CAPTION_STYLE_CARDS.map((card) => {
+            const active = captionStyle === card.id;
+            return (
+              <button
+                key={card.id}
+                type="button"
+                disabled={isRecordingMic || isBusy}
+                onClick={() => setCaptionStyle(card.id)}
+                className={`min-w-[92px] px-2 py-2 rounded-xl border flex flex-col items-center gap-1.5 shrink-0 cursor-pointer transition-all disabled:opacity-60 ${
+                  active
+                    ? 'bg-[#f24957]/14 border-[#f24957] ring-1 ring-[#f24957]/40'
+                    : 'bg-[#141720] border-white/10 hover:border-white/25'
+                }`}
+              >
+                <span
+                  className="px-2 py-0.5 rounded-full text-[10px] font-extrabold whitespace-nowrap"
+                  style={{
+                    background: card.bg,
+                    color: card.color,
+                    border: card.border,
+                    textShadow: card.shadow,
+                  }}
+                >
+                  {lang === 'ar' ? card.sampleAr : card.sampleEn}
+                </span>
+                <span
+                  className={`text-[9px] font-semibold truncate max-w-full ${
+                    active ? 'text-[#f24957]' : 'text-neutral-400'
+                  }`}
+                >
+                  {lang === 'ar' ? card.labelAr : card.labelEn}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -788,14 +1172,37 @@ export function AutoCaptionsPanel({
 
       {mode === 'video' ? (
         <div className="space-y-2.5">
-          {/* Timeline Video/Audio Clip Selector */}
+          {/* Timeline Video/Audio Clip or Full Timeline Mix Selector */}
           <div className="space-y-1.5">
             <span className="text-[11px] font-medium text-neutral-300 block">
               {t(lang, 'captionsSelectClip')}
             </span>
 
             {transcribableClips.length > 0 ? (
-              <div className="space-y-1.5 max-h-32 overflow-y-auto pr-0.5">
+              <div className="space-y-1.5 max-h-36 overflow-y-auto pr-0.5">
+                {transcribableClips.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setTargetClipId(FULL_TIMELINE_ID)}
+                    className={`w-full px-2.5 py-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                      targetClipId === FULL_TIMELINE_ID
+                        ? 'bg-[#22d3ee]/14 border-[#22d3ee] text-white'
+                        : 'bg-[#181b23] border-white/10 text-neutral-300 hover:border-white/25'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Layers className="w-3.5 h-3.5 text-[#22d3ee] shrink-0" />
+                      <span className="text-xs font-bold truncate">
+                        {t(lang, 'captionsScopeFullTimeline')}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-mono-tabular text-[#22d3ee] shrink-0">
+                      {transcribableClips.length}
+                    </span>
+                  </button>
+                )}
+
                 {transcribableClips.map((clip) => {
                   const isTarget = clip.id === targetClipId;
                   return (
@@ -847,14 +1254,18 @@ export function AutoCaptionsPanel({
               <span>
                 {phase === 'extracting'
                   ? t(lang, 'captionsExtractingAudio')
+                  : phase === 'translating'
+                  ? t(lang, 'captionsTranslating')
                   : phase === 'transcribing'
-                  ? t(lang, 'captionsLocalTranscribing')
+                  ? providerCfg.provider === 'offline_whisper'
+                    ? t(lang, 'captionsLocalTranscribing')
+                    : t(lang, 'captionsTranscribing')
                   : t(lang, 'captionsExtractBtn')}
               </span>
             </button>
           )}
 
-          {/* Direct Phone Gallery Picker (clean MIME accept so Android opens Gallery directly!) */}
+          {/* Direct Phone Gallery Picker */}
           <input
             ref={directFileInputRef}
             type="file"
@@ -950,7 +1361,7 @@ export function AutoCaptionsPanel({
           <div className="relative">
             <textarea
               rows={compact ? 2 : 3}
-              dir={speechLang.startsWith('ar') || speechLang === 'auto' ? 'rtl' : 'ltr'}
+              dir={isRtlCaptionOutput(targetLang, speechLang, manualText) ? 'rtl' : 'ltr'}
               value={manualText}
               onChange={(e) => {
                 setManualText(e.target.value);
@@ -977,7 +1388,7 @@ export function AutoCaptionsPanel({
         </div>
       )}
 
-      {/* Offline Download / Local Cache Load / Transcription Progress Bar */}
+      {/* Progress Bar (Extraction / BYOK AI / Offline Whisper Download & Transcription) */}
       {((isBusy && localProgress) || bgDownload.active) && (() => {
         const activeStage = bgDownload.active ? bgDownload.stage : localProgress?.stage || 'loading';
         const pct = bgDownload.active ? bgDownload.progress : localProgress?.progress || 0;
@@ -993,8 +1404,12 @@ export function AutoCaptionsPanel({
           <div className="rounded-xl bg-[#151821] border border-[#f24957]/35 px-3 py-2.5 space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <span className="text-neutral-100 font-semibold truncate">
-                {isTranscribing
-                  ? t(lang, 'captionsLocalTranscribing')
+                {phase === 'translating'
+                  ? t(lang, 'captionsTranslating')
+                  : isTranscribing
+                  ? providerCfg.provider === 'offline_whisper'
+                    ? t(lang, 'captionsLocalTranscribing')
+                    : t(lang, 'captionsTranscribing')
                   : isDownloading
                   ? t(lang, 'captionsDownloadingEngine')
                   : t(lang, 'captionsLoadingFromCache')}
@@ -1009,11 +1424,7 @@ export function AutoCaptionsPanel({
                 className={`h-full rounded-full bg-gradient-to-r from-[#d92b3a] via-[#f24957] to-[#ff7b86] transition-all duration-200 ${
                   !isDownloading ? 'animate-pulse w-full' : ''
                 }`}
-                style={
-                  !isDownloading
-                    ? undefined
-                    : { width: `${Math.max(4, pct)}%` }
-                }
+                style={!isDownloading ? undefined : { width: `${Math.max(4, pct)}%` }}
               />
             </div>
 
@@ -1039,9 +1450,35 @@ export function AutoCaptionsPanel({
       })()}
 
       {errorMsg && (
-        <div className="flex items-center gap-2 text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3 py-2">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-          <span>{errorMsg}</span>
+        <div className="space-y-2 text-[11px] text-rose-300 bg-rose-500/12 border border-rose-500/25 rounded-xl px-3 py-2.5">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{errorMsg}</span>
+          </div>
+          {(showMissingKeyCta || (showOfflineFallbackCta && providerCfg.provider !== 'offline_whisper')) && (
+            <div className="flex gap-1.5">
+              {showMissingKeyCta && (
+                <button
+                  type="button"
+                  onClick={openProviderKeyModal}
+                  className="flex-1 min-h-[32px] px-2 rounded-lg bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-[10px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{t(lang, 'captionsOpenKeyModalBtn')}</span>
+                </button>
+              )}
+              {showOfflineFallbackCta && providerCfg.provider !== 'offline_whisper' && (
+                <button
+                  type="button"
+                  onClick={() => updateProvider('offline_whisper')}
+                  className="flex-1 min-h-[32px] px-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-[10px] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <WifiOff className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{t(lang, 'captionsSwitchOfflineBtn')}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1050,6 +1487,22 @@ export function AutoCaptionsPanel({
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>{statusMsg}</span>
         </div>
+      )}
+
+      {captionSegments.length > 0 && targetLang !== 'none' && (
+        <button
+          type="button"
+          disabled={isBusy || isRecordingMic}
+          onClick={() => void handleTranslateExistingSegments()}
+          className="w-full min-h-[40px] px-3 rounded-xl bg-[#22d3ee]/14 hover:bg-[#22d3ee]/22 border border-[#22d3ee]/40 text-[#22d3ee] font-bold text-[11px] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-45"
+        >
+          {phase === 'translating' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Globe className="w-3.5 h-3.5" />
+          )}
+          <span>{t(lang, 'captionsTranslateNowBtn')}</span>
+        </button>
       )}
 
       {totalReadyCount > 0 && (
@@ -1088,6 +1541,8 @@ export function AutoCaptionsPanel({
             {captionSegments.map((seg, idx) => {
               const segStart = seg.start ?? 0;
               const segEnd = segStart + seg.duration;
+              const segDir =
+                seg.direction || (/[\u0600-\u06FF]/.test(seg.text) ? 'rtl' : 'ltr');
               return (
                 <div
                   key={idx}
@@ -1101,7 +1556,7 @@ export function AutoCaptionsPanel({
                   </span>
                   <input
                     type="text"
-                    dir={/[\u0600-\u06FF]/.test(seg.text) ? 'rtl' : 'ltr'}
+                    dir={segDir}
                     value={seg.text}
                     onChange={(e) => handleUpdateSegmentText(idx, e.target.value)}
                     className="flex-1 min-w-0 bg-transparent text-xs text-white focus:outline-none px-1"
@@ -1116,6 +1571,161 @@ export function AutoCaptionsPanel({
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+
+      {/* Clean BYOK API Provider & Key Modal Dialog */}
+      {showKeyModal && (
+        <div
+          className="fixed inset-0 z-[140] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowKeyModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[#13151d] border border-white/12 shadow-2xl p-4 space-y-3.5 text-start"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-8 h-8 rounded-xl bg-[#d92b3a]/20 text-[#f24957] flex items-center justify-center shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <h4 className="text-xs font-extrabold text-white truncate">
+                    {t(lang, 'captionsModalTitle')}
+                  </h4>
+                  <span
+                    className={`inline-block mt-0.5 text-[9px] font-bold px-2 py-0.5 rounded-full border ${
+                      modalCredentialReady
+                        ? 'bg-emerald-500/12 border-emerald-500/30 text-emerald-400'
+                        : 'bg-amber-500/12 border-amber-500/30 text-amber-300'
+                    }`}
+                  >
+                    {modalCredentialReady
+                      ? t(lang, 'captionsKeySavedBadge')
+                      : t(lang, 'captionsKeyMissingBadge')}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowKeyModal(false)}
+                className="w-8 h-8 rounded-xl bg-white/[0.06] hover:bg-white/12 text-neutral-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  ['gemini_byok', t(lang, 'captionsProviderCloud')],
+                  ['custom_endpoint', t(lang, 'captionsProviderCustom')],
+                  ['offline_whisper', t(lang, 'captionsProviderOffline')],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setModalProviderDraft(id)}
+                  className={`py-2 px-1.5 rounded-xl border text-[10px] font-bold text-center cursor-pointer transition-colors ${
+                    modalProviderDraft === id
+                      ? 'bg-[#d92b3a]/18 border-[#f24957] text-white'
+                      : 'bg-[#0b0d12] border-white/10 text-neutral-400'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {modalProviderDraft === 'gemini_byok' && (
+              <div className="space-y-2">
+                <label className="text-[11px] font-semibold text-neutral-200 block">
+                  {t(lang, 'captionsGeminiKeyLabel')}
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type={showGeminiKeyPlain ? 'text' : 'password'}
+                    dir="ltr"
+                    autoComplete="off"
+                    value={geminiKeyDraft}
+                    onChange={(e) => setGeminiKeyDraft(e.target.value)}
+                    placeholder={t(lang, 'captionsGeminiKeyPlaceholder')}
+                    className="flex-1 min-h-[40px] px-3 rounded-xl bg-[#0b0d12] border border-white/15 focus:border-[#f24957] focus:outline-none text-xs text-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKeyPlain((v) => !v)}
+                    className="w-10 h-10 rounded-xl bg-[#0b0d12] border border-white/12 text-neutral-300 flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    {showGeminiKeyPlain ? (
+                      <EyeOff className="w-4 h-4" />
+                    ) : (
+                      <Eye className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {modalProviderDraft === 'custom_endpoint' && (
+              <div className="space-y-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-neutral-200 block mb-1">
+                    {t(lang, 'captionsServerUrlLabel')}
+                  </label>
+                  <input
+                    type="url"
+                    dir="ltr"
+                    value={serverUrlDraft}
+                    onChange={(e) => setServerUrlDraft(e.target.value)}
+                    placeholder={t(lang, 'captionsServerUrlPlaceholder')}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-[#0b0d12] border border-white/15 focus:border-[#f24957] focus:outline-none text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-neutral-200 block mb-1">
+                    {t(lang, 'captionsCustomTokenLabel')}
+                  </label>
+                  <input
+                    type="password"
+                    dir="ltr"
+                    autoComplete="off"
+                    value={customTokenDraft}
+                    onChange={(e) => setCustomTokenDraft(e.target.value)}
+                    placeholder={t(lang, 'captionsCustomTokenPlaceholder')}
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-[#0b0d12] border border-white/15 focus:border-[#f24957] focus:outline-none text-xs text-white"
+                  />
+                </div>
+                <p className="text-[10px] text-neutral-400 leading-relaxed">
+                  {t(lang, 'captionsServerUrlHint')}
+                </p>
+              </div>
+            )}
+
+            <p className="text-[10px] text-neutral-400 leading-relaxed bg-[#0b0d12] border border-white/[0.06] rounded-xl px-3 py-2">
+              {t(lang, 'captionsModalPrivacyNote')}
+            </p>
+
+            <div className="flex items-center gap-2 pt-1">
+              {(geminiKeyDraft.trim() || customTokenDraft.trim()) && (
+                <button
+                  type="button"
+                  onClick={handleClearKeys}
+                  className="min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-rose-500/20 border border-white/10 text-rose-300 text-[11px] font-bold cursor-pointer"
+                >
+                  {t(lang, 'captionsClearKeyBtn')}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSaveProviderModal}
+                className="flex-1 min-h-[40px] rounded-xl bg-[#d92b3a] hover:bg-[#ec3a49] text-white text-xs font-extrabold cursor-pointer"
+              >
+                {t(lang, 'captionsSaveSettings')}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -26,12 +26,14 @@ import { audioEngine } from '../engine/audioSynth';
 import { requestMicrophonePermission, requestPhoneMediaPermissions } from '../engine/nativeBridge';
 import { t } from '../i18n/translations';
 import {
+  FilterCategory,
   Language,
   MediaAsset,
   SidebarTab,
   StickerCategory,
   StickerType,
   TimelineClip,
+  TransitionCategory,
   TransitionType,
 } from '../types/editor';
 import { AutoCaptionsPanel, CaptionSegment, CaptionStyleId } from './AutoCaptionsPanel';
@@ -55,6 +57,7 @@ interface LeftSidebarProps {
   onImportCustomSticker?: (file: File) => void;
   onApplyFilter: (filterId: string) => void;
   onApplyTransition: (transition: TransitionType) => void;
+  onApplyTransitionToAll?: (transition: TransitionType, duration: number) => void;
   onChangeTransitionDuration: (duration: number) => void;
 }
 
@@ -76,6 +79,7 @@ export function LeftSidebar({
   onImportCustomSticker,
   onApplyFilter,
   onApplyTransition,
+  onApplyTransitionToAll,
   onChangeTransitionDuration,
 }: LeftSidebarProps) {
   const videoInputRef = useRef<HTMLInputElement | null>(null);
@@ -86,6 +90,8 @@ export function LeftSidebar({
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [previewingAudioId, setPreviewingAudioId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [filterCat, setFilterCat] = useState<'all' | FilterCategory>('all');
+  const [transitionCat, setTransitionCat] = useState<'all' | TransitionCategory>('all');
   const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
@@ -573,8 +579,39 @@ export function LeftSidebar({
               </p>
             </div>
 
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['all', t(lang, 'filterCatAll')],
+                  ['featured', t(lang, 'filterCatFeatured')],
+                  ['cinematic', t(lang, 'filterCatCinematic')],
+                  ['portrait', t(lang, 'filterCatPortrait')],
+                  ['vintage', t(lang, 'filterCatVintage')],
+                  ['moody', t(lang, 'filterCatMoody')],
+                  ['bw', t(lang, 'filterCatBw')],
+                  ['nature', t(lang, 'filterCatNature')],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setFilterCat(id)}
+                  className={`py-1 px-2 rounded-md text-[10px] font-medium cursor-pointer border ${
+                    filterCat === id
+                      ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
+                      : 'bg-[#181b23] border-white/[0.07] text-neutral-400'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
-              {FILTER_PRESETS.map((f) => {
+              {(filterCat === 'all'
+                ? FILTER_PRESETS
+                : FILTER_PRESETS.filter((f) => f.id === 'none' || f.category === filterCat)
+              ).map((f) => {
                 const active = selectedVisual?.filterId === f.id;
                 return (
                   <button
@@ -603,6 +640,12 @@ export function LeftSidebar({
                           className="w-full h-full object-cover opacity-90"
                         />
                       )}
+                      {f.tintColor && f.tintAlpha ? (
+                        <div
+                          className="absolute inset-0 pointer-events-none mix-blend-overlay"
+                          style={{ backgroundColor: f.tintColor, opacity: Math.min(0.6, f.tintAlpha * 3) }}
+                        />
+                      ) : null}
                     </div>
                     <div className="px-2 py-1.5 bg-[#181b23] text-[11px] font-medium text-neutral-200 truncate">
                       {lang === 'ar' ? f.nameAr : f.nameEn}
@@ -628,7 +671,7 @@ export function LeftSidebar({
             </div>
 
             {selectedVisual && (
-              <div className="p-2.5 rounded-lg bg-[#181b23] border border-white/[0.06] space-y-1.5">
+              <div className="p-2.5 rounded-lg bg-[#181b23] border border-white/[0.06] space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="text-neutral-300">{t(lang, 'transitionDuration')}</span>
                   <span className="font-mono-tabular text-[#f24957]">
@@ -644,11 +687,53 @@ export function LeftSidebar({
                   onChange={(e) => onChangeTransitionDuration(Number(e.target.value))}
                   className="studio-slider w-full"
                 />
+                {onApplyTransitionToAll && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onApplyTransitionToAll(
+                        selectedVisual.transitionIn,
+                        Math.min(1.5, Math.max(0.2, selectedVisual.transitionDuration))
+                      )
+                    }
+                    className="w-full py-1.5 rounded-md bg-[#d92b3a]/20 hover:bg-[#d92b3a]/30 border border-[#f24957]/45 text-[#ff7c88] text-[11px] font-semibold cursor-pointer transition-colors"
+                  >
+                    {t(lang, 'applyToAllCuts')}
+                  </button>
+                )}
               </div>
             )}
 
+            <div className="flex flex-wrap gap-1">
+              {(
+                [
+                  ['all', t(lang, 'trCatAll')],
+                  ['basic', t(lang, 'trCatBasic')],
+                  ['camera', t(lang, 'trCatCamera')],
+                  ['light', t(lang, 'trCatLight')],
+                  ['blur', t(lang, 'trCatBlur')],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTransitionCat(id)}
+                  className={`py-1 px-2 rounded-md text-[10px] font-medium cursor-pointer border ${
+                    transitionCat === id
+                      ? 'bg-[#d92b3a]/20 border-[#f24957] text-[#f24957]'
+                      : 'bg-[#181b23] border-white/[0.07] text-neutral-400'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
-              {TRANSITION_PRESETS.map((tr) => {
+              {(transitionCat === 'all'
+                ? TRANSITION_PRESETS
+                : TRANSITION_PRESETS.filter((tr) => tr.id === 'none' || tr.category === transitionCat)
+              ).map((tr) => {
                 const active = selectedVisual?.transitionIn === tr.id;
                 return (
                   <button
@@ -711,12 +796,12 @@ export function LeftSidebar({
               {(
                 [
                   ['all', t(lang, 'stickerCatAll')],
-                  ['emojis', t(lang, 'stickerCatEmojis')],
-                  ['social', t(lang, 'stickerCatSocial')],
-                  ['editing', t(lang, 'stickerCatEditing')],
+                  ['trending', t(lang, 'stickerCatTrending')],
                   ['arrows', t(lang, 'stickerCatArrows')],
-                  ['reactions', t(lang, 'stickerCatReactions')],
-                  ['fx', t(lang, 'stickerCatFx')],
+                  ['social', t(lang, 'stickerCatSocial')],
+                  ['badges', t(lang, 'stickerCatBadges')],
+                  ['emojis', t(lang, 'stickerCatEmojis')],
+                  ['frames', t(lang, 'stickerCatFrames')],
                 ] as const
               ).map(([id, label]) => (
                 <button

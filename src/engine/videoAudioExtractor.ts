@@ -474,3 +474,132 @@ export function alignTranscriptToSpeechRegions(
 
   return chunks;
 }
+
+export interface TimelineAudioClipInput {
+  id: string;
+  kind: string;
+  src?: string;
+  synthPresetId?: string;
+  start: number;
+  duration: number;
+  trimStart: number;
+  speed: number;
+  volume: number;
+  muted: boolean;
+}
+
+/**
+ * Mixes all non-muted audio/video clips on the timeline into a single 16kHz mono WAV
+ * aligned to timeline time (t = 0 .. totalDuration) so AI Auto-Captions can transcribe
+ * multi-clip timelines in one pass with exact start/end sync.
+ */
+export async function extractTimelineAudioMix(
+  clips: TimelineAudioClipInput[]
+): Promise<{ audio: ExtractedVideoAudio; timelineOffsetStart: number }> {
+  const activeClips = clips.filter(
+    (c) =>
+      !c.muted &&
+      (c.volume ?? 1) > 0.01 &&
+      (c.kind === 'video' || (c.kind === 'audio' && !c.synthPresetId)) &&
+      Boolean(c.src && !c.src.startsWith('synth:')) &&
+      c.duration > 0.1
+  );
+
+  if (activeClips.length === 0) {
+    throw new Error('NO_AUDIO_TRACK');
+  }
+
+  // If only one clip exists, reuse the direct single-clip path (includes raw video fallback!)
+  if (activeClips.length === 1) {
+    const only = activeClips[0];
+    const audio = await extractAudioFromMediaUrl(only.src!, {
+      trimStart: only.trimStart,
+      duration: only.duration,
+      speed: only.speed,
+    });
+    return { audio, timelineOffsetStart: only.start };
+  }
+
+  const minStart = Math.min(...activeClips.map((c) => Math.max(0, c.start)));
+  const maxEnd = Math.max(...activeClips.map((c) => Math.max(0, c.start) + c.duration));
+  const spanDur = Math.min(MAX_TRANSCRIBE_SECONDS, Math.max(0.3, maxEnd - minStart));
+  const targetSampleRate = 16000;
+  const totalSamples = Math.max(1600, Math.ceil(spanDur * targetSampleRate));
+  const mixed = new Float32Array(totalSamples);
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+
+  let decodedCount = 0;
+
+  for (const clip of activeClips) {
+    if (!clip.src) continue;
+    const relStart = Math.max(0, clip.start - minStart);
+    if (relStart >= spanDur) continue;
+
+    try {
+      const resp = await fetch(clip.src);
+      if (!resp.ok) continue;
+      const arrBuf = await resp.arrayBuffer();
+      const ctx = new AudioCtx();
+      let decoded: AudioBuffer | null = null;
+      try {
+        decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+      } catch {
+        decoded = null;
+      } finally {
+        void ctx.close().catch(() => {});
+      }
+      if (!decoded) continue;
+
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1));
+      const trimStart = Math.max(0, Math.min(Math.max(0, decoded.duration - 0.1), clip.trimStart || 0));
+      const availSrc = Math.max(0.1, decoded.duration - trimStart);
+      const clipOutDur = Math.min(spanDur - relStart, clip.duration, availSrc / speed);
+      if (clipOutDur <= 0.05) continue;
+
+      const clipFrames = Math.max(800, Math.ceil(clipOutDur * targetSampleRate));
+      const offline = new OfflineAudioContext(1, clipFrames, targetSampleRate);
+      const monoSrc = downmixToMono(decoded);
+      const monoBuf = offline.createBuffer(1, monoSrc.length, decoded.sampleRate);
+      monoBuf.getChannelData(0).set(monoSrc);
+
+      const node = offline.createBufferSource();
+      node.buffer = monoBuf;
+      node.playbackRate.value = speed;
+
+      const gainNode = offline.createGain();
+      gainNode.gain.value = Math.max(0, Math.min(2, clip.volume ?? 1));
+
+      node.connect(gainNode);
+      gainNode.connect(offline.destination);
+      node.start(0, trimStart, Math.min(availSrc, clipOutDur * speed));
+
+      const rendered = await offline.startRendering();
+      const ch = rendered.getChannelData(0);
+      const dstOffset = Math.floor(relStart * targetSampleRate);
+      const copyLen = Math.min(ch.length, totalSamples - dstOffset);
+      for (let i = 0; i < copyLen; i++) {
+        mixed[dstOffset + i] += ch[i];
+      }
+      decodedCount++;
+    } catch {
+      // Skip unreadable clip and continue mixing remaining clips
+    }
+  }
+
+  if (decodedCount === 0) {
+    // Fallback to first clip if none decoded via WebAudio
+    const first = activeClips[0];
+    const audio = await extractAudioFromMediaUrl(first.src!, {
+      trimStart: first.trimStart,
+      duration: first.duration,
+      speed: first.speed,
+    });
+    return { audio, timelineOffsetStart: first.start };
+  }
+
+  const audio = encodePcmToAudioPayload(mixed, targetSampleRate);
+  return { audio, timelineOffsetStart: minStart };
+}

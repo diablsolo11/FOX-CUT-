@@ -1015,7 +1015,7 @@ export default function App() {
     [currentTime, lang, commitProject]
   );
 
-  // Add Arabic / English / French Speech-to-Text Auto Captions (strictly non-overlapping, replaces prior auto-captions in same window)
+  // Add AI Auto-Captions & Translated Subtitles (strictly non-overlapping, RTL/LTR aware, full textOverlayExporter parity)
   const handleAddCaptions = useCallback(
     (segments: CaptionSegment[], style: CaptionStyleId) => {
       if (segments.length === 0) return;
@@ -1025,54 +1025,163 @@ export default function App() {
         const start = seg.start !== undefined ? Number(Math.max(0, seg.start).toFixed(2)) : cursor;
         const duration = Number(Math.max(0.18, seg.duration).toFixed(2));
         cursor = Number((start + duration + 0.02).toFixed(2));
-        return { text: seg.text, start, duration };
+        return { text: seg.text, start, duration, direction: seg.direction };
       });
       const cleanSegments = enforceNonOverlappingSegments(timedRaw, 0.18, 0.02);
       if (cleanSegments.length === 0) return;
 
-      const textStyle =
-        style === 'reels'
-          ? {
-              fontFamily: 'Cairo' as const,
-              fontSize: 54,
-              fontWeight: 800 as const,
-              color: '#fef08a',
-              backgroundColor: '#0b0a0e',
-              backgroundOpacity: 0.82,
-              strokeColor: '#000000',
-              strokeWidth: 4,
-              align: 'center' as const,
-              animation: 'pop' as const,
-            }
-          : style === 'redfox'
-          ? {
-              fontFamily: 'Cairo' as const,
-              fontSize: 48,
-              fontWeight: 800 as const,
-              color: '#ffffff',
-              backgroundColor: '#d92b3a',
-              backgroundOpacity: 0.92,
-              strokeColor: '#000000',
-              strokeWidth: 0,
-              align: 'center' as const,
-              animation: 'slide-up' as const,
-            }
-          : {
-              fontFamily: 'Tajawal' as const,
-              fontSize: 42,
-              fontWeight: 700 as const,
-              color: '#ffffff',
-              backgroundColor: '#000000',
-              backgroundOpacity: 0.68,
-              strokeColor: '#000000',
-              strokeWidth: 0,
-              align: 'center' as const,
-              animation: 'fade' as const,
-            };
+      // Preserve per-segment direction hint if present, else auto-detect Arabic vs Latin script
+      const dirByStart = new Map<number, 'rtl' | 'ltr'>();
+      for (const item of timedRaw) {
+        if (item.direction === 'rtl' || item.direction === 'ltr') {
+          dirByStart.set(item.start, item.direction);
+        }
+      }
+
+      const resolvePresetStyle = (isRtl: boolean) => {
+        const arabicFont = isRtl ? ('Cairo' as const) : ('Montserrat' as const);
+        const softFont = isRtl ? ('Tajawal' as const) : ('Poppins' as const);
+
+        if (style === 'reels') {
+          return {
+            fontFamily: arabicFont,
+            fontSize: 54,
+            fontWeight: 800 as const,
+            color: '#fef08a',
+            backgroundColor: '#0b0a0e',
+            backgroundOpacity: 0.82,
+            backgroundStyle: 'pill' as const,
+            strokeColor: '#000000',
+            strokeWidth: 4,
+            shadowColor: 'rgba(0,0,0,0.75)',
+            shadowBlur: 10,
+            shadowOffsetY: 3,
+            align: 'center' as const,
+            animation: 'pop' as const,
+            presetId: 'reels',
+          };
+        }
+        if (style === 'outline-bold') {
+          return {
+            fontFamily: arabicFont,
+            fontSize: 56,
+            fontWeight: 800 as const,
+            color: '#ffffff',
+            backgroundColor: '#000000',
+            backgroundOpacity: 0,
+            backgroundStyle: 'none' as const,
+            strokeColor: '#000000',
+            strokeWidth: 6,
+            shadowColor: 'rgba(0,0,0,0.85)',
+            shadowBlur: 10,
+            shadowOffsetY: 4,
+            align: 'center' as const,
+            animation: 'pop' as const,
+            presetId: 'outline-bold',
+          };
+        }
+        if (style === 'pill-dark' || style === 'cinema') {
+          return {
+            fontFamily: softFont,
+            fontSize: 44,
+            fontWeight: 700 as const,
+            color: '#ffffff',
+            backgroundColor: '#090b10',
+            backgroundOpacity: 0.78,
+            backgroundStyle: 'pill' as const,
+            strokeColor: '#000000',
+            strokeWidth: 0,
+            shadowColor: 'rgba(0,0,0,0.45)',
+            shadowBlur: 10,
+            shadowOffsetY: 3,
+            align: 'center' as const,
+            animation: 'fade' as const,
+            presetId: 'pill-dark',
+          };
+        }
+        if (style === 'redfox' || style === 'redfox-pill') {
+          return {
+            fontFamily: arabicFont,
+            fontSize: 48,
+            fontWeight: 800 as const,
+            color: '#ffffff',
+            backgroundColor: '#d92b3a',
+            backgroundOpacity: 0.92,
+            backgroundStyle: 'pill' as const,
+            strokeColor: '#000000',
+            strokeWidth: 0,
+            shadowColor: 'rgba(217,43,58,0.45)',
+            shadowBlur: 14,
+            shadowOffsetY: 4,
+            align: 'center' as const,
+            animation: 'slide-up' as const,
+            presetId: 'redfox-pill',
+          };
+        }
+        if (style === 'gold-shadow') {
+          return {
+            fontFamily: isRtl ? ('Amiri' as const) : ('Playfair Display' as const),
+            fontSize: 50,
+            fontWeight: 700 as const,
+            color: '#fbbf24',
+            backgroundColor: '#120d04',
+            backgroundOpacity: 0.45,
+            backgroundStyle: 'pill' as const,
+            strokeColor: '#1f1305',
+            strokeWidth: 2,
+            shadowColor: 'rgba(0,0,0,0.85)',
+            shadowBlur: 14,
+            shadowOffsetY: 4,
+            align: 'center' as const,
+            animation: 'fade' as const,
+            presetId: 'gold-shadow',
+          };
+        }
+        if (style === 'glass-rtl') {
+          return {
+            fontFamily: isRtl ? ('Almarai' as const) : ('Poppins' as const),
+            fontSize: 44,
+            fontWeight: 700 as const,
+            color: '#ffffff',
+            backgroundColor: '#1f2937',
+            backgroundOpacity: 0.56,
+            backgroundStyle: 'pill' as const,
+            strokeColor: '#000000',
+            strokeWidth: 1,
+            shadowColor: 'rgba(0,0,0,0.5)',
+            shadowBlur: 10,
+            shadowOffsetY: 3,
+            align: 'center' as const,
+            animation: 'fade' as const,
+            presetId: 'glass-rtl',
+          };
+        }
+        // shadow-clean
+        return {
+          fontFamily: isRtl ? ('Almarai' as const) : ('Montserrat' as const),
+          fontSize: 48,
+          fontWeight: 800 as const,
+          color: '#ffffff',
+          backgroundColor: '#000000',
+          backgroundOpacity: 0,
+          backgroundStyle: 'none' as const,
+          strokeColor: '#000000',
+          strokeWidth: 0,
+          shadowColor: 'rgba(0,0,0,0.9)',
+          shadowBlur: 18,
+          shadowOffsetY: 6,
+          align: 'center' as const,
+          animation: 'fade' as const,
+          presetId: 'shadow-clean',
+        };
+      };
 
       const stamp = Date.now();
-      const newClips: TimelineClip[] = cleanSegments.map((seg, idx) =>
-        createBaseClip({
+      const newClips: TimelineClip[] = cleanSegments.map((seg, idx) => {
+        const hasArabic = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(seg.text);
+        const dir: 'rtl' | 'ltr' = dirByStart.get(seg.start) || (hasArabic ? 'rtl' : 'ltr');
+        const textStyle = resolvePresetStyle(dir === 'rtl');
+        return createBaseClip({
           id: `cap-${stamp}-${idx}`,
           track: 'overlay',
           kind: 'text',
@@ -1084,10 +1193,11 @@ export default function App() {
           y: 0.82,
           text: {
             ...textStyle,
+            direction: dir,
             content: seg.text,
           },
-        })
-      );
+        });
+      });
 
       const spanStart = cleanSegments[0].start - 0.15;
       const lastSeg = cleanSegments[cleanSegments.length - 1];
@@ -1442,6 +1552,29 @@ export default function App() {
       handleUpdateClip(selectedClip.id, (c) => ({ ...c, transitionDuration: duration }), false);
     },
     [selectedClip, handleUpdateClip]
+  );
+
+  const handleApplyTransitionToAll = useCallback(
+    (transitionIn: TransitionType, duration = 0.5) => {
+      const clampedDur = Number(Math.max(0.2, Math.min(1.5, duration)).toFixed(2));
+      commitProject((prev) => {
+        const videoIdsSorted = prev.clips
+          .filter((c) => c.track === 'video')
+          .sort((a, b) => a.start - b.start)
+          .map((c) => c.id);
+        const cutClipIds = new Set(videoIdsSorted.slice(1));
+        return {
+          ...prev,
+          clips: prev.clips.map((c) =>
+            cutClipIds.has(c.id)
+              ? { ...c, transitionIn, transitionDuration: clampedDur }
+              : c
+          ),
+        };
+      });
+      triggerHaptic('medium');
+    },
+    [commitProject]
   );
 
   const handleToggleTrackFlag = useCallback(
@@ -2183,6 +2316,7 @@ export default function App() {
           onAddTimelineEffect={handleAddTimelineEffect}
           onApplyFilter={handleApplyFilter}
           onApplyTransition={handleApplyTransition}
+          onApplyTransitionToAll={handleApplyTransitionToAll}
           onChangeTransitionDuration={handleChangeTransitionDuration}
           onChangeAspectRatio={(ar: AspectRatio) =>
             commitProject((prev) => ({ ...prev, aspectRatio: ar }))
@@ -2230,6 +2364,7 @@ export default function App() {
               onImportCustomSticker={(file) => void handleImportCustomSticker(file)}
               onApplyFilter={handleApplyFilter}
               onApplyTransition={handleApplyTransition}
+              onApplyTransitionToAll={handleApplyTransitionToAll}
               onChangeTransitionDuration={handleChangeTransitionDuration}
             />
 
