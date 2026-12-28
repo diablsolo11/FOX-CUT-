@@ -1,9 +1,9 @@
 {
-  "latest_version_code": 37,
-  "latest_version_name": "v2.6.27",
+  "latest_version_code": 38,
+  "latest_version_name": "v2.6.28",
   "web_version": 0,
-  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.27/dist-web.zip",
-  "web_bundle_size": 436650,
-  "changelog": "تحديث كامل لـ FoxCut (v2.6.27): feat(updater): support GitHub API for version checks and add workflow input",
-  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.27/FoxCut-RED-FOX-signed.apk"
+  "web_bundle_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.28/dist-web.zip",
+  "web_bundle_size": 451047,
+  "changelog": "تحديث كامل لـ FoxCut (v2.6.28): feat(captions): enhance AI auto-captions and multi-language subtitle providers",
+  "download_url": "https://github.com/diablsolo11/FOX-CUT-/releases/download/v2.6.28/FoxCut-RED-FOX-signed.apk"
 }
